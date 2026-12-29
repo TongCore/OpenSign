@@ -7,7 +7,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: bash test.sh
+      - run: swiftc App/InstallPolicy.swift Tests/main.swift -o /tmp/check-policy && /tmp/check-policy
+      - run: |
+          echo "int main(void) { return 0; }" > /tmp/test-app.c
+          clang -target arm64-apple-ios15.0 -c /tmp/test-app.c -o /tmp/test-app.o
+          ld64.lld -arch arm64 -platform_version ios 15.0 15.0 -e _main -adhoc_codesign /tmp/test-app.o -o /tmp/test-app
+          SAMPLE=/tmp/test-app bash test.sh
   iphone:
     runs-on: macos-latest
     steps:

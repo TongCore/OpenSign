@@ -150,6 +150,36 @@ struct Studio: View {
         } catch { message = error.localizedDescription }
     }
 
+    @MainActor func saveIdentityNow() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        let current = job, secret = password
+        do {
+            try await Task.detached {
+                guard current.expiration > Date(),
+                      checkIdentity(current.key.path, current.profile.path, secret) == 1 else {
+                    throw Failure("保存失败，请检查 P12 密码、有效期和描述文件中的证书。原默认身份未替换。")
+                }
+                try IdentityVault.save(current, password: secret)
+            }.value
+            hasDefault = true
+            restored = true
+            rememberIdentity = false
+        } catch { message = error.localizedDescription }
+    }
+
+    func removeProfile() throws {
+        for url in [job.profile, job.folder.appendingPathComponent("profile.plist")] {
+            if Job.fm.fileExists(atPath: url.path) { try Job.fm.removeItem(at: url) }
+        }
+        job.detail = ""
+        job.target = ""
+        job.expiration = .distantPast
+        restored = false
+        rememberIdentity = false
+    }
+
     var detail: some View {
         Form {
             Section("应用信息 · " + job.version) {
@@ -190,11 +220,22 @@ struct Studio: View {
                             Label("已载入本机默认签名身份", systemImage: "lock.fill")
                         }
                         if job.hasKey && !job.detail.isEmpty {
+                            if !restored {
+                                Button(hasDefault ? "验证并替换本机默认身份" : "验证并立即保存到本机") {
+                                    Task { await saveIdentityNow() }
+                                }
+                            }
                             Toggle(hasDefault ? "签名成功后更新默认身份" : "签名成功后记住身份", isOn: $rememberIdentity)
                         }
                     } header: { Text("签名身份") } footer: {
-                        Text("开启后，将 P12、密码和描述文件加密保存在本机，下次打开任意项目自动载入。可在设置中删除。")
+                        Text("选择立即保存或开启记住身份，会将 P12、密码和描述文件加密保存在本机。打开项目时自动载入，可在设置中删除。")
                     }
+            if !job.detail.isEmpty {
+                Button("仅更换描述文件，保留 P12") {
+                    do { try removeProfile(); choose("mobileprovision") }
+                    catch { message = error.localizedDescription }
+                }
+            }
             if job.hasKey || !job.detail.isEmpty {
                 Button("清除本次签名身份", role: .destructive) {
                     for url in [job.key, job.profile, job.folder.appendingPathComponent("profile.plist")] {
@@ -361,10 +402,10 @@ struct Studio: View {
                             }
                         }
                 } else {
-                    Text("在项目详情中开启记住身份，首次签名成功后自动保存。").font(.footnote)
+                    Text("在项目详情中可验证并立即保存，也可选择签名成功后保存。").font(.footnote)
                 }
             }
-                    Section("OpenSign · 0.4") {
+                    Section("OpenSign · 0.4.1") {
                         Text("本地签名不保证可安装。请确认设备已获授权，且应用所需能力与描述文件一致。")
                         Text("临时文件在退出项目、签名成功或下次冷启动时清理。导出的 IPA 会保留至手动删除。")
                     }

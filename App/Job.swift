@@ -96,8 +96,7 @@ struct Job {
 
     var matchesProfile: Bool {
         guard validIdentifier else { return false }
-        if target == "*" || identifier == target { return true }
-        return target.hasSuffix(".*") && identifier.hasPrefix(String(target.dropLast()))
+        return InstallPolicy.covers(target, id: identifier)
     }
 
     func sign(_ password: String, allowIDMismatch: Bool = false) throws -> URL {

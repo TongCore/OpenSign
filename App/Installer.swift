@@ -5,9 +5,9 @@ import ZIPFoundation
 import UIKit
 import SafariServices
 
-// 本地安装服务：在本机起一个 HTTP 服务（127.0.0.1:8765）托管已签名 IPA，
+// 本地安装服务：在本机起一个 HTTP 服务（127.0.0.1:动态端口）托管已签名 IPA，
 // manifest 默认走服务器 plist 端点生成（HTTPS，满足 itms-services 要求），
-// 端点把 fetchurl 指回手机本地的 http://127.0.0.1:8765/app.ipa，
+// 端点把 fetchurl 指回手机本地的 http://127.0.0.1:动态端口/app.ipa，
 // IPA 本体不出手机。安装触发两种方式都给：直接 openURL itms-services，
 // 以及 SFSafariViewController 打开服务器安装跳转页再跳 itms-services。
 // 旧版用 WKWebView 跳 itms-services，WebView 不处理该 scheme，真机唤不起。
@@ -17,16 +17,23 @@ struct IPAMeta {
     var identifier = ""
     var version = "1.0"
     var title = ""
+    var warning: String?
 }
 
 func readIPAMeta(_ url: URL) throws -> IPAMeta {
     let archive = try Archive(url: url, accessMode: .read)
+    func contents(_ entry: Entry) throws -> Data {
+        guard entry.uncompressedSize <= 16 * 1024 * 1024 else { throw Failure("安装信息过大") }
+        var bytes = Data()
+        let crc = try archive.extract(entry) { bytes.append($0) }
+        guard crc == entry.checksum else { throw Failure("安装信息校验失败") }
+        return bytes
+    }
     for entry in archive {
         let parts = entry.path.split(separator: "/")
         guard parts.count == 3, parts[0] == "Payload",
               parts[1].hasSuffix(".app"), parts[2] == "Info.plist" else { continue }
-        var data = Data()
-        _ = try archive.extract(entry) { data.append($0) }
+        let data = try contents(entry)
         guard let info = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let id = info["CFBundleIdentifier"] as? String, !id.isEmpty
         else { throw Failure("无法读取 IPA 的 Bundle ID") }
@@ -36,6 +43,17 @@ func readIPAMeta(_ url: URL) throws -> IPAMeta {
         meta.title = info["CFBundleDisplayName"] as? String
             ?? info["CFBundleName"] as? String
             ?? url.deletingPathExtension().lastPathComponent
+        let dir = Job.fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Job.fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? Job.fm.removeItem(at: dir) }
+        let profile = dir.appendingPathComponent("embedded.mobileprovision")
+        let xml = dir.appendingPathComponent("profile.plist")
+        if let embedded = archive["Payload/" + String(parts[1]) + "/embedded.mobileprovision"] {
+            try contents(embedded).write(to: profile, options: .completeFileProtection)
+            if readProfile(profile.path,xml.path) == 1 {
+                meta.warning = InstallPolicy.warning(try Job().plist(xml),identifier: id)
+            } else { meta.warning = "无法读取内嵌描述文件，请重新签名。" }
+        } else { meta.warning = "缺少内嵌描述文件，请重新签名。" }
         return meta
     }
     throw Failure("IPA 里找不到应用信息")
@@ -108,11 +126,7 @@ final class InstallServer: ObservableObject {
     var safariInstallPage: URL? { Self.jumpPage(manifest: manifestURL) }
 
     static func itmsLink(manifest: String) -> URL? {
-        var allowed = CharacterSet.urlQueryAllowed
-        allowed.remove(charactersIn: "&=?")
-        guard let encoded = manifest.addingPercentEncoding(withAllowedCharacters: allowed)
-        else { return nil }
-        return URL(string: "itms-services://?action=download-manifest&url=" + encoded)
+        InstallPolicy.link(manifest)
     }
 
     // 服务器安装跳转页：Safari 打开后自动跳 itms-services，页面留手动链接
@@ -134,14 +148,15 @@ final class InstallServer: ObservableObject {
             if !httpsBase.trimmingCharacters(in: .whitespaces).hasPrefix("https://") {
                 params.requiredInterfaceType = .loopback
             }
-            let listener = try NWListener(using: params, on: 8765)
+            let local = params.requiredInterfaceType == .loopback
+            let listener = try NWListener(using: params, on: local ? .any : 8765)
             self.listener = listener
             listener.newConnectionHandler = { [weak self] connection in
                 self?.handle(connection)
             }
-            listener.stateUpdateHandler = { [weak self] state in
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
                 DispatchQueue.main.async {
-                    guard let self, self.listener === listener else { return }
+                    guard let self, let listener, self.listener === listener else { return }
                     switch state {
                     case .ready:
                         self.port = listener.port?.rawValue ?? 8765
@@ -166,7 +181,8 @@ final class InstallServer: ObservableObject {
     func stop() {
         listener?.cancel()
         listener = nil
-        DispatchQueue.main.async { self.running = false }
+        running = false
+        status = "已停止"
     }
 
     private func manifestData(host: String) -> Data {
@@ -213,30 +229,22 @@ final class InstallServer: ObservableObject {
         let lines = header.split(separator: "\r\n")
         let path = lines.first?.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
         var host = lanAddress + ":" + String(port)
-        var rangeStart: UInt64 = 0
-        var rangeEnd: UInt64?
+        let head = header.hasPrefix("HEAD ")
+        var byteRange: String?
         for line in lines.dropFirst() {
             let lower = line.lowercased()
             if lower.hasPrefix("host:") {
                 host = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
             }
             if lower.hasPrefix("range:") {
-                // 形如 Range: bytes=123-456 或 bytes=123-
-                let value = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
-                if value.hasPrefix("bytes=") {
-                    let bounds = value.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
-                    if bounds.count == 2 {
-                        rangeStart = UInt64(bounds[0]) ?? 0
-                        rangeEnd = UInt64(bounds[1])
-                    }
-                }
+                byteRange = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
             }
         }
         if path.hasPrefix("/manifest.plist") {
             let body = manifestData(host: host)
             send(connection, status: "200 OK", type: "text/xml; charset=utf-8", body: body)
         } else if path.hasPrefix("/app.ipa"), let ipaURL {
-            sendFile(connection, url: ipaURL, start: rangeStart, end: rangeEnd)
+            sendFile(connection, url: ipaURL, requested: byteRange, head: head)
         } else if path == "/" {
             let body = Data("<html><body><a href=\"/manifest.plist\">manifest.plist</a></body></html>".utf8)
             send(connection, status: "200 OK", type: "text/html; charset=utf-8", body: body)
@@ -252,29 +260,31 @@ final class InstallServer: ObservableObject {
         connection.send(content: payload, completion: .contentProcessed { _ in connection.cancel() })
     }
 
-    private func sendFile(_ connection: NWConnection, url: URL, start: UInt64, end: UInt64?) {
+    private func sendFile(_ connection: NWConnection, url: URL, requested: String?, head: Bool) {
         guard let handle = try? FileHandle(forReadingFrom: url),
-              let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? UInt64,
-              start < size else {
-            send(connection, status: "404 Not Found", type: "text/plain", body: Data("not found".utf8))
+              let size = try? handle.seekToEnd() else {
+            send(connection, status: "404 Not Found", type: "text/plain", body: Data())
             return
         }
-        let last = min(end ?? (size - 1), size - 1)
-        guard last >= start else {
+        guard let span = InstallPolicy.bytes(requested, size: size) else {
             try? handle.close()
-            send(connection, status: "416 Range Not Satisfiable", type: "text/plain", body: Data())
+            let answer = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(size)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            connection.send(content: Data(answer.utf8), completion: .contentProcessed { _ in connection.cancel() })
             return
         }
+        let start = span.lowerBound, last = span.upperBound
         let length = last - start + 1
-        let partial = start > 0 || last < size - 1
+        let partial = requested != nil
         var header = "HTTP/1.1 \(partial ? "206 Partial Content" : "200 OK")\r\n"
         header += "Content-Type: application/octet-stream\r\n"
         header += "Content-Length: \(length)\r\nAccept-Ranges: bytes\r\n"
         if partial { header += "Content-Range: bytes \(start)-\(last)/\(size)\r\n" }
         header += "Connection: close\r\n\r\n"
-        try? handle.seek(toOffset: start)
+        do { try handle.seek(toOffset: start) }
+        catch { try? handle.close(); connection.cancel(); return }
         connection.send(content: Data(header.utf8), completion: .contentProcessed { [weak self] error in
             guard error == nil else { connection.cancel(); try? handle.close(); return }
+            if head { try? handle.close(); connection.cancel(); return }
             self?.sendChunks(connection, handle: handle, remaining: length)
         })
     }
@@ -285,8 +295,7 @@ final class InstallServer: ObservableObject {
             connection.cancel()
             return
         }
-        let chunk = handle.readData(ofLength: Int(min(remaining, 262144)))
-        guard !chunk.isEmpty else {
+        guard let chunk = try? handle.read(upToCount: Int(min(remaining, 262144))), !chunk.isEmpty else {
             try? handle.close()
             connection.cancel()
             return
@@ -321,7 +330,12 @@ struct InstallView: View {
                     if let meta {
                         LabeledContent("名称", value: meta.title)
                         LabeledContent("Bundle ID", value: meta.identifier)
-                        LabeledContent("版本", value: meta.version)
+                        LabeledContent("构建版本", value: meta.version)
+                        if let warning = meta.warning {
+                            Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        } else {
+                            Text("请确认当前设备已获授权。系统会在安装时校验证书和权限。").font(.footnote)
+                        }
                     }
                     if !errorText.isEmpty {
                         Label(errorText, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -405,11 +419,12 @@ struct InstallView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { server.stop(); dismiss() }
+                    Button("完成") { endBackgroundTask(); server.stop(); dismiss() }
                 }
             }
             .interactiveDismissDisabled()
             .onAppear {
+                guard meta == nil else { return }
                 do {
                     let parsed = try readIPAMeta(url)
                     meta = parsed
@@ -448,7 +463,7 @@ struct InstallView: View {
         let delegate = UploadDelegate { progress in
             DispatchQueue.main.async { uploadProgress = progress }
         }
-        let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         session.uploadTask(with: request, fromFile: url) { data, response, error in
             DispatchQueue.main.async {
                 uploading = false
@@ -456,7 +471,7 @@ struct InstallView: View {
                     uploadError = "上传失败：" + error.localizedDescription
                     return
                 }
-                guard let data,
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), let data,
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let manifest = obj["manifest"] as? String,
                       let address = URL(string: manifest), address.scheme == "https",
@@ -471,14 +486,21 @@ struct InstallView: View {
                 }
             }
         }.resume()
+        session.finishTasksAndInvalidate()
+    }
+
+    @State private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
     }
 
     private func keepAlive() {
         // 给系统留一点后台时间拉 manifest 和 IPA
-        var taskID: UIBackgroundTaskIdentifier = .invalid
-        taskID = UIApplication.shared.beginBackgroundTask {
-            UIApplication.shared.endBackgroundTask(taskID)
-        }
+        guard backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask { endBackgroundTask() }
     }
 
     private func openDirect(_ link: URL) {
