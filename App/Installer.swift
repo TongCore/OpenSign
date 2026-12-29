@@ -3,15 +3,14 @@ import SwiftUI
 import Network
 import ZIPFoundation
 import UIKit
+import WebKit
 
-// 本地安装服务：在局域网起一个 HTTP 服务，托管已签名 IPA 和 manifest.plist，
-// 再用 itms-services 链接唤起系统安装。
-//
-// 重要限制（iOS 系统规则，不是本工具能绕过的）：
-// itms-services 的 manifest 地址必须是 HTTPS 且证书可信，纯 HTTP 的局域网地址
-// 会被系统拒绝。所以本地 HTTP 只能用来验证服务和链接生成；真正能装通的路子是
-// 把自己的 HTTPS 域名反向代理到本机这个端口（或把 IPA 与 manifest 放到自己的
-// HTTPS 服务器），在安装页填入该 HTTPS 地址后再点安装。
+// 本地安装服务：在本机起一个 HTTP 服务（127.0.0.1:8765）托管已签名 IPA，
+// manifest 默认走服务器 plist 端点生成（HTTPS，满足 itms-services 要求），
+// 端点把 fetchurl 指回手机本地的 http://127.0.0.1:8765/app.ipa，
+// IPA 本体不出手机。itms-services 链接指向该端点，并通过 WebView 跳转
+// 触发安装，绕开 iOS 18 对 App 直接打开 itms-services 的 entitlement 限制。
+// 安装页填了自有 HTTPS 地址时，改走该地址反代本机端口的旧路子。
 
 struct IPAMeta {
     var identifier = ""
@@ -82,7 +81,27 @@ final class InstallServer: ObservableObject {
         return "http://" + lanAddress + ":" + String(port)
     }
 
-    var manifestURL: String { baseURL + "/manifest.plist" }
+    // 默认 manifest：服务器 plist 端点按参数生成，fetchurl 指回手机本地服务
+    var manifestURL: String {
+        let custom = httpsBase.trimmingCharacters(in: .whitespaces)
+        if custom.hasPrefix("https://") {
+            return baseURL + "/manifest.plist"
+        }
+        let fetch = "http://127.0.0.1:" + String(port == 0 ? 8765 : port) + "/app.ipa"
+        let query = [
+            "bundleid=" + Self.encodeQueryValue(meta.identifier),
+            "name=" + Self.encodeQueryValue(meta.title),
+            "version=" + Self.encodeQueryValue(meta.version),
+            "fetchurl=" + Self.encodeQueryValue(fetch)
+        ].joined(separator: "&")
+        return "https://music.xn--1lqq7iexp1vp.com/plist/?" + query
+    }
+
+    private static func encodeQueryValue(_ value: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
 
     var installLink: URL? {
         var allowed = CharacterSet.urlQueryAllowed
@@ -264,7 +283,7 @@ struct InstallView: View {
     @AppStorage("installHTTPSBase") private var httpsBase = ""
     @State private var meta: IPAMeta?
     @State private var errorText = ""
-    @Environment(\.openURL) private var openURL
+    @State private var installLink: InstallLinkItem?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -292,7 +311,7 @@ struct InstallView: View {
                 } header: {
                     Text("本地安装服务")
                 } footer: {
-                    Text("iOS 要求 itms-services 的 manifest 必须是 HTTPS 且证书可信，局域网 HTTP 地址会被系统拒绝，点安装大概率装不上。把自己的 HTTPS 域名反向代理到本机 8765 端口后，把 https://域名 填在上面，再点安装。安装下载期间请保持 OpenSign 在前台，服务停了下载就会断。")
+                    Text("默认走服务器 plist 端点生成 manifest，IPA 仍从手机本地 127.0.0.1:8765 下载，不出本机。上面填了自己的 HTTPS 地址时改走该地址。安装下载期间请保持 OpenSign 在前台，服务停了下载就会断。")
                 }
                 Section {
                     Button {
@@ -302,7 +321,9 @@ struct InstallView: View {
                         taskID = UIApplication.shared.beginBackgroundTask {
                             UIApplication.shared.endBackgroundTask(taskID)
                         }
-                        openURL(link)
+                        // iOS 18 起 App 直接 open itms-services 需要 entitlement，
+                        // 改用 WebView 跳转触发系统安装
+                        installLink = InstallLinkItem(url: link)
                     } label: {
                         Label("安装到本机", systemImage: "arrow.down.app.fill")
                     }.disabled(!server.running || meta == nil)
@@ -333,6 +354,10 @@ struct InstallView: View {
             .onChange(of: httpsBase) { _, value in
                 server.httpsBase = value
             }
+            .sheet(item: $installLink) { item in
+                InstallWebView(link: item.url)
+                    .ignoresSafeArea()
+            }
         }
     }
 
@@ -346,4 +371,35 @@ struct InstallView: View {
 struct InstallItem: Identifiable {
     let url: URL
     var id: String { url.path }
+}
+
+struct InstallLinkItem: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
+}
+
+// 用 WebView 跳转 itms-services 触发系统安装，
+// 绕开 iOS 18 对 App 直接打开 itms-services 的 entitlement 限制。
+struct InstallWebView: UIViewRepresentable {
+    let link: URL
+
+    func makeUIView(context: Context) -> WKWebView {
+        let webView = WKWebView()
+        let target = link.absoluteString
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+        let html = """
+        <!doctype html><html><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        </head><body style="font-family:-apple-system;text-align:center;padding-top:80px">
+        <p>正在唤起系统安装…</p>
+        <p><a href="\(target)">没有自动开始？点这里安装</a></p>
+        <script>window.location.href = '\(target)';</script>
+        </body></html>
+        """
+        webView.loadHTMLString(html, baseURL: nil)
+        return webView
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
