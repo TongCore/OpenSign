@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
+      - run: python3 -m venv /tmp/ota-test && /tmp/ota-test/bin/pip install -r Server/requirements.txt && cd Server && /tmp/ota-test/bin/python -m unittest
       - run: swiftc App/InstallPolicy.swift Tests/main.swift -o /tmp/check-policy && /tmp/check-policy
       - run: |
           sudo apt-get update -qq

@@ -318,6 +318,7 @@ struct InstallView: View {
     @State private var ranking: [String] = []
     @State private var probeStatus = ""
     @State private var checking = false
+    @State private var preparing = false
     @State private var meta: IPAMeta?
     @State private var errorText = ""
     @State private var safariPage: InstallLinkItem?
@@ -353,6 +354,7 @@ struct InstallView: View {
                         Text("本机提供 IPA").tag(false)
                         Text("服务器托管").tag(true)
                     }.pickerStyle(.segmented).disabled(uploading)
+                    if preparing { ProgressView("正在检查安装清单…") }
                     Text(probeStatus).font(.footnote)
                     Button("重新测速") { Task { await measure() } }.disabled(checking || uploading)
                     if !ranking.isEmpty {
@@ -374,19 +376,16 @@ struct InstallView: View {
                 } header: {
                     Text("本地安装服务")
                 } footer: {
-                    Text("默认安装向所选节点发送应用名称、标识和版本，IPA 仅在本机提供。自定义 HTTPS 反代会开启局域网访问，修改后请重启服务。请保持前台，等待系统确认。")
+                    Text("默认安装向所选节点发送应用名称、标识和版本，故障时自动尝试其他已配置节点。IPA 仅在本机提供。自定义 HTTPS 反代会开启局域网访问，修改后请重启服务。请保持前台，等待系统确认。")
                 }
                 Section {
                     Button {
-                        guard let link = server.installLink else { return }
-                        openDirect(link)
+                        prepareLocal(safari: false)
                     } label: {
                         Label("安装到本机（直接）", systemImage: "arrow.down.app.fill")
-                    }.disabled(!server.running || meta == nil || checking || ranking.isEmpty)
+                    }.disabled(!server.running || meta == nil || checking || (ranking.isEmpty && !httpsBase.hasPrefix("https://")))
                     Button {
-                        guard let page = server.safariInstallPage else { return }
-                        keepAlive()
-                        safariPage = InstallLinkItem(url: page)
+                        prepareLocal(safari: true)
                     } label: {
                         Label("安装到本机（Safari）", systemImage: "safari.fill")
                     }.disabled(!server.running || meta == nil || checking || ranking.isEmpty)
@@ -437,18 +436,19 @@ struct InstallView: View {
                 }
                 }
             }
+            .disabled(preparing)
             .task { await measure() }
             .onChange(of: remote) { _, value in
                 if value { server.stop() } else { startServer() }
             }
             .onChange(of: server.status) { _, value in
-                Diagnostics.shared.log(String(value.prefix(7)))
+                Diagnostics.shared.log(value.hasPrefix("服务运行中") ? "本机服务已启动" : value)
             }
             .navigationTitle("安装")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { endBackgroundTask(); server.stop(); dismiss() }.disabled(uploading)
+                    Button("完成") { endBackgroundTask(); server.stop(); dismiss() }.disabled(uploading || preparing)
                 }
             }
             .interactiveDismissDisabled()
@@ -474,6 +474,42 @@ struct InstallView: View {
                 SafariView(url: item.url)
                     .ignoresSafeArea()
             }
+        }
+    }
+
+    private func prepareLocal(safari: Bool) {
+        installError = ""
+        preparing = true
+        Task { @MainActor in
+            defer { preparing = false }
+            if !httpsBase.trimmingCharacters(in: .whitespaces).hasPrefix("https://") {
+                var ready = false
+                for node in ordered {
+                    server.node = node
+                    guard let url = URL(string: server.manifestURL) else { continue }
+                    let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+                    if let (data, response) = try? await URLSession.shared.data(for: request),
+                       (response as? HTTPURLResponse)?.statusCode == 200,
+                       let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+                       let items = plist["items"] as? [[String: Any]],
+                       let assets = items.first?["assets"] as? [[String: Any]],
+                       assets.first?["url"] as? String == server.baseURL + "/app.ipa" {
+                        ready = true
+                        break
+                    }
+                    Diagnostics.shared.log(node + " 清单请求失败或 IPA 地址不符")
+                }
+                guard ready else {
+                    installError = "无法取得有效清单，请重新测速或更换节点"
+                    return
+                }
+            }
+            guard server.running else { installError = "本地服务已停止"; return }
+            if safari, let page = server.safariInstallPage {
+                keepAlive()
+                Diagnostics.shared.log("打开 Safari 安装页，等待系统确认")
+                safariPage = InstallLinkItem(url: page)
+            } else if let link = server.installLink { openDirect(link) }
         }
     }
 
