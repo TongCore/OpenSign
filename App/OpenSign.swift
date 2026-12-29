@@ -28,6 +28,8 @@ struct Studio: View {
     @AppStorage("ruby") private var ruby = false
     @AppStorage("home") private var home = 0
     @State private var started = false
+    @State private var page = 0
+    @State private var installTarget: URL?
     @Environment(\.colorScheme) var scheme
     let titles = ["项目","应用","文件","设置"]
     let icons = ["shippingbox.fill","tray.full.fill","folder.fill","gearshape.fill"]
@@ -215,6 +217,7 @@ struct Studio: View {
             Button("项目详情", systemImage: "slider.horizontal.3") { open(project) }
             ShareLink(item: project.source) { Label("分享原始 IPA", systemImage: "square.and.arrow.up") }
         } else {
+            Button("安装到本机", systemImage: "arrow.down.app") { installTarget = url }
             Button("新建项目并重签", systemImage: "signature") {
                 kind = "ipa"
                 Task { await process(url) }
@@ -389,7 +392,7 @@ struct Studio: View {
                     Section("使用指南") {
                         Text("1. 在项目页点 + 导入自己有权使用的 IPA。原包会保留在本机。")
                         Text("2. 在详情中编辑名称和标识，再选择 P12 与描述文件。")
-                        Text("3. 签名后在应用页长按分享。安装需要另行使用受支持的设备工具。")
+                        Text("3. 签名后在应用页点应用，在详情里点「安装到本机」。iOS 要求安装清单走 HTTPS，局域网 HTTP 会被系统拒绝，需要自己的 HTTPS 域名反代到本机服务。")
                     }
                     Link("OpenSign 开源仓库",destination: URL(string:"https://github.com/xiaotong123520/OpenSign")!)
                 }.navigationTitle("发现").toolbar { Button("完成") { discover = false } }
@@ -402,9 +405,16 @@ struct Studio: View {
                     Text(url.lastPathComponent).font(.headline)
                     Text(url.sizeLabel)
                     Text("本地签名输出 · 未验证安装状态").font(.footnote)
-                    ShareLink(item:url) { Label("导出 IPA",systemImage:"square.and.arrow.up") }.buttonStyle(.borderedProminent)
+                    Button { info = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { installTarget = url } } label: {
+                        Label("安装到本机",systemImage:"arrow.down.app.fill")
+                    }.buttonStyle(.borderedProminent)
+                    ShareLink(item:url) { Label("导出 IPA",systemImage:"square.and.arrow.up") }.buttonStyle(.bordered)
                 }.padding().presentationDetents([.medium])
             }
+        }
+        .sheet(item: Binding(get: { installTarget.map { InstallItem(url: $0) } },
+                             set: { installTarget = $0?.url })) { item in
+            InstallView(url: item.url)
         }
         .confirmationDialog("删除选中的 " + String(pending.count) + " 项？此操作无法撤销。",isPresented: Binding(get: { !pending.isEmpty },set: { if !$0 { pending = [] } }),titleVisibility:.visible,presenting:pending) { targets in
             Button("删除",role:.destructive) {
