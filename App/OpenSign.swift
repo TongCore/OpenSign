@@ -531,7 +531,7 @@ struct Studio: View {
                         Text("2. 在详情中编辑名称和标识，再选择 P12 与描述文件。")
                         Text("3. 在安装页点「安装到本机（直接）」，按系统提示确认。未弹窗可试 Safari。已有 IPA 可从应用页重新打开安装页。")
                     }
-                    Link("OpenSign 开源仓库",destination: URL(string:"https://github.com/xiaotong123520/OpenSign")!)
+                    Link("OpenSign 开源仓库",destination: URL(string:"https://github.com/TongCore/OpenSign")!)
                 }.navigationTitle("发现").toolbar { Button("完成") { discover = false } }
             }.presentationDetents([.medium,.large])
         }
