@@ -1,0 +1,35 @@
+name: OpenSign
+packages:
+  OpenSSL:
+    url: https://github.com/krzyzanowskim/OpenSSL.git
+    exactVersion: 3.6.5000
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation.git
+    exactVersion: 0.9.19
+targets:
+  OpenSign:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - App
+      - path: Engine
+        excludes: [LICENSE]
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.opensign.local
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: App/Bridge.h
+        CLANG_CXX_LANGUAGE_STANDARD: c++17
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Engine $(SRCROOT)/Engine/common"
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: 1
+    dependencies:
+      - package: OpenSSL
+      - package: ZIPFoundation
+      - sdk: libz.tbd

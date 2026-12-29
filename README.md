@@ -1,0 +1,48 @@
+# OpenSign 0.1 · iPhone 本地签名工具
+
+独立 SwiftUI 客户端，面向 iOS 17+。仅处理自己开发或获得授权的可信、未加密 IPA。无账户、后端或证书上传。当前为开发预览版。
+
+## 构建与安装
+
+在安装 Xcode 16 或更新版本的 Mac 解压源码，进入包含 project.yml 的目录。
+
+```sh
+brew install xcodegen
+xcodegen generate
+open OpenSign.xcodeproj
+```
+
+首次构建需联网解析 Swift Package 依赖。选择 OpenSign target → Signing & Capabilities，填写自己的唯一 Bundle Identifier 和 Team，选择已配对且启用开发者模式的 iPhone，按 ⌘R。项目文件由配置生成，重新生成前请把需要保留的设置写入 project.yml。
+
+仓库含 GitHub Actions 工作流。推送至你自己的仓库后，Build 会测试核心并尝试生成未签名 IPA。未签名产物不能直接安装。请勿提交真实证书、描述文件或密码。
+
+## 使用
+
+1. 在“项目”中导入一个仅含单一主应用的 IPA，可编辑显示名称与 Bundle ID。本地化 InfoPlist.strings 可能覆盖名称。
+2. 选择 P12、输入密码，导入对应的 .mobileprovision。建议使用明确匹配的 App ID，确保目标设备在授权范围内。
+3. 保持前台，点击“签名并保存”。“文件”页可分享、保存至文件或左滑删除。需要更换输入时点“重置”。
+4. 使用 Mac 验收导出的包，再通过 Xcode Devices and Simulators 安装到获授权的测试机。
+
+```sh
+unzip signed.ipa -d verify
+codesign --verify --deep --strict --verbose=2 verify/Payload/*.app
+codesign -d --entitlements :- verify/Payload/*.app
+security cms -D -i verify/Payload/*.app/embedded.mobileprovision
+```
+
+核对标识、权限、有效期和设备，确认应用能启动、访问预期资源。另测错误密码、过期文件、错误 ID、重置和重复导出。首次测试使用专用开发证书及最小示例应用。
+
+## 数据与限制
+
+- P12 和描述文件复制到受保护的临时目录。成功、重置或下次冷启动时尝试删除。失败后保留输入供重试，请及时重置。密码只用于当前会话。导出包包含描述文件，分享前请注意其设备信息。已签名文件保留在 Documents，可能进入系统备份。
+- 检查描述文件内容、过期时间、标识、证书日期及证书列表。未验证 Apple 信任链、撤销状态和设备注册，无法保证安装成功。未对不可信压缩包和原生解析器完成安全审计。
+- 只重打包 Payload，限制 4 GiB 和 8 万条目，不支持符号链接、扩展、多描述文件、Watch 应用、在线安装、图标替换或长期保管证书。无 App Store 发布配置。
+- Linux 上用 bash test.sh 测试 C++ 桥接、临时证书和 CMS。可设置 SAMPLE 为自有 arm64 Mach-O 测试文件绝对路径，额外测试写入签名。需要 g++、OpenSSL 3 开发包、zlib 和 Python 3。测试证书只用于本地测试。Swift 仅做过语法解析，尚未在 Xcode 构建或真机验证。
+
+## 开源
+
+原创部分采用 MIT。第三方保留各自版权，许可文本随包附带。
+
+- [zsign](https://github.com/zhlynn/zsign/tree/9299685bab7ef99827e06e5dfda93af747386590) MIT，Engine 为签名核心子集，关闭桌面 csreq 调用，增加证书日期、列表校验和资源释放。
+- [ZIPFoundation 0.9.19](https://github.com/weichsel/ZIPFoundation) MIT。
+- [OpenSSL 3.6.5000 Swift 包](https://github.com/krzyzanowskim/OpenSSL) 提供预编译框架，[OpenSSL 源码](https://github.com/openssl/openssl) 采用 Apache 2.0。
