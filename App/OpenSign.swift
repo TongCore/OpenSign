@@ -29,6 +29,11 @@ struct Studio: View {
     @AppStorage("home") private var home = 0
     @State private var started = false
     @State private var page = 0
+    @State private var rememberIdentity = false
+    @State private var hasDefault = IdentityVault.exists
+    @State private var forgetDefault = false
+    @State private var restored = false
+    @AppStorage("offerInstall") private var offerInstall = true
     @State private var installTarget: URL?
     @Environment(\.colorScheme) var scheme
     let titles = ["项目","应用","文件","设置"]
@@ -45,6 +50,8 @@ struct Studio: View {
     }
     func clear() {
         active = nil
+        restored = false
+        rememberIdentity = false
         let folder = job.folder
         Task.detached { try? Job.fm.removeItem(at: folder) }
         job = Job()
@@ -61,6 +68,14 @@ struct Studio: View {
     func present(_ input: Job, _ item: Project) {
         active = item
         job = input
+        if IdentityVault.exists {
+            do {
+                var loaded = input
+                password = try IdentityVault.restore(into: &loaded)
+                job = loaded
+                restored = true
+            } catch { message = "默认身份无法加载，请重新导入。" + error.localizedDescription }
+        }
         job.output = item.output
         job.compress = item.compress
         page = 0
@@ -115,12 +130,22 @@ struct Studio: View {
                     return copy
                 }.value
             } else {
-                password = ""
-                _ = try await Task.detached { try input.sign(secret, allowIDMismatch: allowIDMismatch) }.value
+                let result = try await Task.detached { try input.sign(secret, allowIDMismatch: allowIDMismatch) }.value
+                var canPresent = true
+                if rememberIdentity {
+                    do {
+                        try IdentityVault.save(input, password: secret)
+                        hasDefault = true
+                    } catch {
+                        canPresent = false
+                        message = "IPA 已保存到应用页，但未能记住身份。" + error.localizedDescription
+                    }
+                }
                 storeChanges()
                 showing = false
                 clear()
                 page = 1
+                if canPresent && offerInstall { installTarget = result }
             }
         } catch { message = error.localizedDescription }
     }
@@ -144,6 +169,9 @@ struct Studio: View {
                     Section {
                         pick("签名证书", "p12", "key", job.hasKey)
                         SecureField("P12 密码（可为空）", text: $password)
+                            .onChange(of: password) { _, _ in
+                                if restored && showing && !busy { restored = false }
+                            }
                         pick("描述文件", "mobileprovision", "doc.badge.gearshape", !job.detail.isEmpty)
                         if !job.detail.isEmpty { Text(job.detail).font(.footnote).textSelection(.enabled) }
                         if job.app != nil && !job.detail.isEmpty {
@@ -158,8 +186,14 @@ struct Studio: View {
                                 }
                             }
                         }
+                        if restored {
+                            Label("已载入本机默认签名身份", systemImage: "lock.fill")
+                        }
+                        if job.hasKey && !job.detail.isEmpty {
+                            Toggle(hasDefault ? "签名成功后更新默认身份" : "签名成功后记住身份", isOn: $rememberIdentity)
+                        }
                     } header: { Text("签名身份") } footer: {
-                        Text("仅使用可信、获授权的应用和证书。成功或离开详情后清理临时文件。")
+                        Text("开启后，将 P12、密码和描述文件加密保存在本机，下次打开任意项目自动载入。可在设置中删除。")
                     }
             if job.hasKey || !job.detail.isEmpty {
                 Button("清除本次签名身份", role: .destructive) {
@@ -168,6 +202,8 @@ struct Studio: View {
                             do { try Job.fm.removeItem(at: url) } catch { message = error.localizedDescription }
                         }
                     }
+                    rememberIdentity = false
+                    restored = false
                     job.hasKey = false
                     job.detail = ""
                     job.target = ""
@@ -185,7 +221,7 @@ struct Studio: View {
                     if job.matchesProfile { Task { await process(nil) } }
                     else { confirmMismatch = true }
                 } label: {
-                    Label(job.validIdentifier && !job.target.isEmpty && !job.matchesProfile ? "强制签名" : "签名并保存",
+                    Label(job.validIdentifier && !job.target.isEmpty && !job.matchesProfile ? "强制签名" : (offerInstall ? "签名并前往安装" : "签名并保存"),
                           systemImage: "signature").frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent)
                  .disabled(!job.hasKey || !job.validIdentifier || job.target.isEmpty || job.name.isEmpty || job.output.isEmpty || busy)
@@ -313,7 +349,22 @@ struct Studio: View {
                 LabeledContent("本地项目", value: String(projects.count))
                 LabeledContent("已签名应用", value: String(files.count))
             }
-                    Section("OpenSign · 0.2") {
+            Section("签名与安装") {
+                Toggle("签名后打开安装页", isOn: $offerInstall)
+                if hasDefault {
+                    Button("删除本机默认签名身份", role: .destructive) { forgetDefault = true }
+                        .alert("删除已保存的证书、密码和描述文件？", isPresented: $forgetDefault) {
+                            Button("取消", role: .cancel) {}
+                            Button("删除", role: .destructive) {
+                                do { try IdentityVault.forget(); hasDefault = false }
+                                catch { message = error.localizedDescription }
+                            }
+                        }
+                } else {
+                    Text("在项目详情中开启记住身份，首次签名成功后自动保存。").font(.footnote)
+                }
+            }
+                    Section("OpenSign · 0.4") {
                         Text("本地签名不保证可安装。请确认设备已获授权，且应用所需能力与描述文件一致。")
                         Text("临时文件在退出项目、签名成功或下次冷启动时清理。导出的 IPA 会保留至手动删除。")
                     }
@@ -392,7 +443,7 @@ struct Studio: View {
                     Section("使用指南") {
                         Text("1. 在项目页点 + 导入自己有权使用的 IPA。原包会保留在本机。")
                         Text("2. 在详情中编辑名称和标识，再选择 P12 与描述文件。")
-                        Text("3. 签名后在应用页点应用，在详情里点「安装到本机」。iOS 要求安装清单走 HTTPS，局域网 HTTP 会被系统拒绝，需要自己的 HTTPS 域名反代到本机服务。")
+                        Text("3. 在安装页点「安装到本机（直接）」，按系统提示确认。未弹窗可试 Safari。已有 IPA 可从应用页重新打开安装页。")
                     }
                     Link("OpenSign 开源仓库",destination: URL(string:"https://github.com/xiaotong123520/OpenSign")!)
                 }.navigationTitle("发现").toolbar { Button("完成") { discover = false } }

@@ -32,7 +32,7 @@ func readIPAMeta(_ url: URL) throws -> IPAMeta {
         else { throw Failure("无法读取 IPA 的 Bundle ID") }
         var meta = IPAMeta()
         meta.identifier = id
-        meta.version = info["CFBundleShortVersionString"] as? String ?? "1.0"
+        meta.version = info["CFBundleVersion"] as? String ?? info["CFBundleShortVersionString"] as? String ?? "1"
         meta.title = info["CFBundleDisplayName"] as? String
             ?? info["CFBundleName"] as? String
             ?? url.deletingPathExtension().lastPathComponent
@@ -79,7 +79,7 @@ final class InstallServer: ObservableObject {
         if custom.hasPrefix("https://") {
             return custom.hasSuffix("/") ? String(custom.dropLast()) : custom
         }
-        return "http://" + lanAddress + ":" + String(port)
+        return "http://127.0.0.1:" + String(port)
     }
 
     // 默认 manifest：服务器 plist 端点按参数生成，fetchurl 指回手机本地服务
@@ -131,6 +131,9 @@ final class InstallServer: ObservableObject {
         do {
             let params = NWParameters.tcp
             params.allowLocalEndpointReuse = true
+            if !httpsBase.trimmingCharacters(in: .whitespaces).hasPrefix("https://") {
+                params.requiredInterfaceType = .loopback
+            }
             let listener = try NWListener(using: params, on: 8765)
             self.listener = listener
             listener.newConnectionHandler = { [weak self] connection in
@@ -138,7 +141,7 @@ final class InstallServer: ObservableObject {
             }
             listener.stateUpdateHandler = { [weak self] state in
                 DispatchQueue.main.async {
-                    guard let self else { return }
+                    guard let self, self.listener === listener else { return }
                     switch state {
                     case .ready:
                         self.port = listener.port?.rawValue ?? 8765
@@ -257,6 +260,11 @@ final class InstallServer: ObservableObject {
             return
         }
         let last = min(end ?? (size - 1), size - 1)
+        guard last >= start else {
+            try? handle.close()
+            send(connection, status: "416 Range Not Satisfiable", type: "text/plain", body: Data())
+            return
+        }
         let length = last - start + 1
         let partial = start > 0 || last < size - 1
         var header = "HTTP/1.1 \(partial ? "206 Partial Content" : "200 OK")\r\n"
@@ -299,6 +307,7 @@ struct InstallView: View {
     @State private var safariPage: InstallLinkItem?
     @State private var uploadedManifest = ""
     @State private var installError = ""
+    @State private var confirmUpload = false
     @State private var uploading = false
     @State private var uploadProgress = 0.0
     @State private var uploadError = ""
@@ -319,7 +328,7 @@ struct InstallView: View {
                     }
                 }
                 Section {
-                    LabeledContent("服务状态", value: server.running ? "运行中" : "未运行")
+                    LabeledContent("服务状态", value: server.status)
                     if server.running {
                         Text(server.manifestURL).font(.footnote).textSelection(.enabled)
                     }
@@ -329,7 +338,7 @@ struct InstallView: View {
                 } header: {
                     Text("本地安装服务")
                 } footer: {
-                    Text("默认走服务器 plist 端点生成 manifest，IPA 仍从手机本地 127.0.0.1:8765 下载，不出本机。上面填了自己的 HTTPS 地址时改走该地址。安装下载期间请保持 OpenSign 在前台，服务停了下载就会断。")
+                    Text("默认安装向 music.xn--1lqq7iexp1vp.com 发送应用名称、标识和版本，IPA 仅在本机提供。自定义 HTTPS 反代会开启局域网访问，修改后请重启服务。请保持前台，等待系统确认。")
                 }
                 Section {
                     Button {
@@ -356,10 +365,16 @@ struct InstallView: View {
                 }
                 Section {
                     Button {
-                        uploadAndInstall()
+                        confirmUpload = true
                     } label: {
                         Label(uploading ? "上传中…" : "上传安装", systemImage: "icloud.and.arrow.up.fill")
                     }.disabled(meta == nil || uploading)
+                    .alert("上传整个 IPA 到外部服务器？", isPresented: $confirmUpload) {
+                        Button("取消", role: .cancel) {}
+                        Button("确认上传") { uploadAndInstall() }
+                    } message: {
+                        Text("music.xn--1lqq7iexp1vp.com 将收到完整 IPA 和内嵌描述文件，可能包含设备信息。请仅在信任该服务器时继续。")
+                    }
                     if uploading {
                         ProgressView(value: uploadProgress)
                     }
@@ -383,16 +398,17 @@ struct InstallView: View {
                         Label(uploadError, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     }
                 } footer: {
-                    Text("把 IPA 上传到服务器临时托管再安装，链接随机不可猜，1 小时后自动删除。")
+                    Text("可选的远程托管方式。无法核实服务器上的文件保留期限。")
                 }
             }
             .navigationTitle("安装")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button("完成") { server.stop(); dismiss() }
                 }
             }
+            .interactiveDismissDisabled()
             .onAppear {
                 do {
                     let parsed = try readIPAMeta(url)
@@ -404,6 +420,8 @@ struct InstallView: View {
                 }
             }
             .onChange(of: httpsBase) { _, value in
+                server.stop()
+                server.status = "已修改，请重新启动服务"
                 server.httpsBase = value
             }
             .sheet(item: $safariPage) { item in
@@ -440,7 +458,9 @@ struct InstallView: View {
                 }
                 guard let data,
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let manifest = obj["manifest"] as? String else {
+                      let manifest = obj["manifest"] as? String,
+                      let address = URL(string: manifest), address.scheme == "https",
+                      address.host != nil else {
                     uploadError = "上传失败，服务器没返回安装清单"
                     return
                 }
@@ -464,7 +484,7 @@ struct InstallView: View {
     private func openDirect(_ link: URL) {
         keepAlive()
         installError = ""
-        UIApplication.shared.open(link) { ok in
+        UIApplication.shared.open(link, options: [:]) { ok in
             if !ok {
                 DispatchQueue.main.async {
                     installError = "直接安装被系统拦了，试试 Safari 安装"
