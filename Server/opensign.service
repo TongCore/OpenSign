@@ -1,0 +1,18 @@
+[Unit]
+Description=OpenSign private OTA server
+After=network.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=opensign
+StateDirectoryMode=0700
+Environment=IPA_DIR=/var/lib/opensign
+EnvironmentFile=/etc/opensign.env
+WorkingDirectory=/opt/opensign
+ExecStart=/opt/opensign/venv/bin/gunicorn --bind 127.0.0.1:8088 --workers 2 --threads 4 --timeout 600 server:app
+PrivateTmp=yes
+NoNewPrivileges=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

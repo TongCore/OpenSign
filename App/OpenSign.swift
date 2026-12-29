@@ -18,6 +18,7 @@ struct Studio: View {
     @State private var projects: [Project] = []
     @State private var active: Project?
     @State private var showing = false
+    @State private var confirmSave = false
     @State private var confirmMismatch = false
     @State private var search = ""
     @State private var alphabetical = false
@@ -238,7 +239,7 @@ struct Studio: View {
                             }
                         }
                         if restored {
-                            Label("已载入已保存的签名身份", systemImage: "lock.fill")
+                            Label("已使用本机保存的身份", systemImage: "lock.fill")
                         }
                         if job.hasKey && !job.detail.isEmpty {
                             if !restored {
@@ -278,7 +279,20 @@ struct Studio: View {
         .navigationBarBackButtonHidden(busy)
         .safeAreaInset(edge: .bottom) {
             HStack {
-                Button("保存项目") { showing = false }.buttonStyle(.bordered)
+                Button("保存项目") {
+                    if job.hasKey && !job.detail.isEmpty && !restored { confirmSave = true }
+                    else { showing = false }
+                }.buttonStyle(.bordered)
+                    .confirmationDialog("同时加密保存签名身份并设为默认？", isPresented: $confirmSave, titleVisibility: .visible) {
+                        Button("验证并保存项目和身份") {
+                            Task {
+                                await saveIdentityNow()
+                                if restored { showing = false }
+                            }
+                        }
+                        Button("仅保存项目，保留原身份关联") { showing = false }
+                        Button("取消", role: .cancel) {}
+                    }
                 Button {
                     if job.matchesProfile { Task { await process(nil) } }
                     else { confirmMismatch = true }

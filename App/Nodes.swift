@@ -1,23 +1,6 @@
 import SwiftUI
 
-struct InstallNodes {
-    static let standard = "https://music.xn--1lqq7iexp1vp.com"
-    static func parse(_ raw: String) -> [String] {
-        if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return [standard] }
-        var list: [String] = []
-        for line in raw.split(whereSeparator: { $0.isNewline }) {
-            let text = line.trimmingCharacters(in: .whitespaces)
-            if text.isEmpty { continue }
-            guard let parts = URLComponents(string: text), parts.scheme == "https",
-                  let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
-                  parts.query == nil, parts.fragment == nil, ["", "/"].contains(parts.path),
-                  let origin = parts.url?.absoluteString else { return [] }
-            let value = origin.hasSuffix("/") ? String(origin.dropLast()) : origin
-            if !list.contains(value) { list.append(value) }
-        }
-        return list.count <= 8 ? list : []
-    }
-
+extension InstallNodes {
     static func probe(_ nodes: [String]) async -> [(String, Int)] {
         await withTaskGroup(of: (String, Int).self) { group in
             for node in nodes {

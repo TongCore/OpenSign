@@ -1,0 +1,9 @@
+[Unit]
+Description=Schedule OpenSign cleanup
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

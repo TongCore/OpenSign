@@ -1,0 +1,14 @@
+[Unit]
+Description=Delete expired OpenSign packages
+After=opensign.service
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+User=opensign
+StateDirectory=opensign
+StateDirectoryMode=0700
+Environment=IPA_DIR=/var/lib/opensign
+EnvironmentFile=/etc/opensign.env
+WorkingDirectory=/opt/opensign
+ExecStart=/opt/opensign/venv/bin/python server.py

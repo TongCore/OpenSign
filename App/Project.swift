@@ -1,14 +1,7 @@
 import Foundation
 
-struct Project: Codable, Identifiable {
+extension Project {
     static let base = Job.fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Projects")
-    let id: UUID
-    var name: String
-    var identifier: String
-    let version: String
-    var output: String
-    var compress: Bool
-    var identityID: String?
     var folder: URL { Self.base.appendingPathComponent(id.uuidString) }
     var source: URL { folder.appendingPathComponent("Original.ipa") }
 
