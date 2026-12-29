@@ -28,12 +28,12 @@ open OpenSign.xcodeproj
 1. 在“项目”中导入一个仅含单一主应用的 IPA，可编辑显示名称与 Bundle ID。本地化 InfoPlist.strings 可能覆盖名称。
 2. 选择 P12、输入密码，导入对应的 .mobileprovision。建议使用明确匹配的 App ID，确保目标设备在授权范围内。
 3. 保持前台，点击“签名并保存”。“应用”页点按查看导出信息，长按分享、重签或删除。更换证书时点“清除本次签名身份”。
-4. 安装：在「应用」页点已签名应用，详情里点「安装到本机」。OpenSign 会在本机 8765 端口起 HTTP 服务托管 IPA 与 manifest.plist，并生成 itms-services 安装链接。
+4. 安装：在「应用」页点已签名应用，详情里点「安装到本机」，按页面提示完成安装。
 5. 也可以使用 Mac 验收导出的包，再通过 Xcode Devices and Simulators 安装到获授权的测试机。
 
 ### 安装的 HTTPS 限制（如实说明）
 
-iOS 系统规则：itms-services 的 manifest 地址必须是 HTTPS 且证书可信，局域网 HTTP 地址会被系统拒绝，点安装大概率装不上，这不是签名的问题。本地 HTTP 服务能验证托管与链接生成；真正装通需要把自己的 HTTPS 域名反向代理到手机的 8765 端口（手机与代理在同一局域网），在安装页填入 `https://域名` 后再点安装。安装下载期间保持 OpenSign 在前台，服务停止下载就会断。
+iOS 系统规则：在线安装的清单地址必须是 HTTPS 且证书可信，不满足时系统会拒绝安装，这不是签名的问题。安装下载期间保持 OpenSign 在前台。
 
 ```sh
 unzip signed.ipa -d verify
