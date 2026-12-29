@@ -96,13 +96,23 @@ struct Studio: View {
                         SecureField("P12 密码（可为空）", text: $password)
                         pick("描述文件", "mobileprovision", "doc.badge.gearshape", !job.detail.isEmpty)
                         if !job.detail.isEmpty { Text(job.detail).font(.footnote).textSelection(.enabled) }
+                        if job.app != nil && !job.detail.isEmpty {
+                            if job.matchesProfile {
+                                Label("Bundle ID 与描述文件匹配", systemImage: "checkmark.circle").foregroundStyle(.green)
+                            } else {
+                                Label("Bundle ID 不匹配，请修改标识或更换描述文件", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                                if !job.target.contains("*") {
+                                    Button("使用 " + job.target) { job.identifier = job.target }
+                                }
+                            }
+                        }
                     } header: { Text("签名身份") } footer: {
                         Text("仅使用可信、获授权的应用和证书。成功或重置后清理临时文件。")
                     }
                     Button { Task { await process(nil) } } label: {
                         Label("签名并保存", systemImage: "checkmark.seal.fill").frame(maxWidth: .infinity).padding(6)
                     }.buttonStyle(.borderedProminent)
-                        .disabled(job.app == nil || !job.hasKey || job.detail.isEmpty || job.name.isEmpty)
+                        .disabled(job.app == nil || !job.hasKey || job.detail.isEmpty || job.name.isEmpty || !job.matchesProfile)
                 }
                 .navigationTitle("OpenSign")
                 .toolbar { Button("重置") { reset() } }
@@ -148,11 +158,21 @@ struct Studio: View {
         }
         .disabled(busy)
         .overlay { if busy { ProgressView("正在处理，请保持前台").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18)) } }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { result in
-            do {
-                let url = try result.get()
-                Task { await process(url) }
-            } catch { message = error.localizedDescription }
+        .sheet(isPresented: $picking) {
+            ImportPicker { url in
+                picking = false
+                guard let url else { return }
+                Task {
+                    defer {
+                        // Only remove the picker’s temporary copy in our sandbox.
+                        let temp = Job.fm.temporaryDirectory.resolvingSymlinksInPath().path
+                        if url.resolvingSymlinksInPath().path.hasPrefix(temp + "/") {
+                            try? Job.fm.removeItem(at: url)
+                        }
+                    }
+                    await process(url)
+                }
+            }
         }
         .alert("处理失败", isPresented: Binding(get: { !message.isEmpty }, set: { if !$0 { message = "" } })) { Button("知道了") {} } message: { Text(message) }
     }

@@ -37,7 +37,7 @@ security cms -D -i verify/Payload/*.app/embedded.mobileprovision
 - P12 和描述文件复制到受保护的临时目录。成功、重置或下次冷启动时尝试删除。失败后保留输入供重试，请及时重置。密码只用于当前会话。导出包包含描述文件，分享前请注意其设备信息。已签名文件保留在 Documents，可能进入系统备份。
 - 检查描述文件内容、过期时间、标识、证书日期及证书列表。未验证 Apple 信任链、撤销状态和设备注册，无法保证安装成功。未对不可信压缩包和原生解析器完成安全审计。
 - 只重打包 Payload，限制 4 GiB 和 8 万条目，不支持符号链接、扩展、多描述文件、Watch 应用、在线安装、图标替换或长期保管证书。无 App Store 发布配置。
-- Linux 上用 bash test.sh 测试 C++ 桥接、临时证书和 CMS。可设置 SAMPLE 为自有 arm64 Mach-O 测试文件绝对路径，额外测试写入签名。需要 g++、OpenSSL 3 开发包、zlib 和 Python 3。测试证书只用于本地测试。Swift 仅做过语法解析，尚未在 Xcode 构建或真机验证。
+- Linux 上用 bash test.sh 测试 C++ 桥接、临时证书和 CMS。可设置 SAMPLE 为自有 arm64 Mach-O 测试文件绝对路径，额外测试写入签名。需要 g++、OpenSSL 3 开发包、zlib 和 Python 3。测试证书只用于本地测试。GitHub Actions 已通过首版 Xcode 构建，尚未真机验证。
 
 ## 开源
 
@@ -46,3 +46,7 @@ security cms -D -i verify/Payload/*.app/embedded.mobileprovision
 - [zsign](https://github.com/zhlynn/zsign/tree/9299685bab7ef99827e06e5dfda93af747386590) MIT，Engine 为签名核心子集，关闭桌面 csreq 调用，增加证书日期、列表校验和资源释放。
 - [ZIPFoundation 0.9.19](https://github.com/weichsel/ZIPFoundation) MIT。
 - [OpenSSL 3.6.5000 Swift 包](https://github.com/krzyzanowskim/OpenSSL) 提供预编译框架，[OpenSSL 源码](https://github.com/openssl/openssl) 采用 Apache 2.0。
+
+## 文件导入与匹配
+
+参考 [FileImportFix 的说明](https://github.com/huami1314/FileImportFix) 独立实现 UIKit 复制式文件选择器，未集成插件。导入大包需预留临时副本空间。系统选择器返回后会尝试清理应用临时目录中的选择器副本。应用标识支持精确匹配、全局通配符和以 .* 结尾的前缀。修改标识仅作用于待签名副本。标识匹配不代表证书或权限已通过校验。

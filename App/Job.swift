@@ -50,6 +50,7 @@ struct Job {
                   let date = p["ExpirationDate"] as? Date, date > Date()
             else { throw Failure("描述文件无效或已过期") }
             target = String(id.split(separator: ".").dropFirst().joined(separator: "."))
+            guard !target.isEmpty else { throw Failure("描述文件缺少应用标识") }
             expiration = date
             detail = [p["Name"] as? String ?? "描述文件", id, date.formatted(date: .numeric, time: .omitted) + " 到期"].joined(separator: "\n")
             return
@@ -87,10 +88,14 @@ struct Job {
         version = info["CFBundleShortVersionString"] as? String ?? "—"
     }
 
+    var matchesProfile: Bool {
+        guard identifier.range(of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\z"#, options: .regularExpression) != nil else { return false }
+        if target == "*" || identifier == target { return true }
+        return target.hasSuffix(".*") && identifier.hasPrefix(String(target.dropLast()))
+    }
+
     func sign(_ password: String) throws -> URL {
-        guard let root = app, hasKey, expiration > Date(),
-              identifier.range(of: "^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*$", options: .regularExpression) != nil,
-              identifier == target || (target.hasSuffix("*") && identifier.hasPrefix(String(target.dropLast())))
+        guard let root = app, hasKey, expiration > Date(), matchesProfile
         else { throw Failure("请检查 Bundle ID、证书和描述文件有效期") }
         let info = root.appendingPathComponent("Info.plist")
         var p = try plist(info)
