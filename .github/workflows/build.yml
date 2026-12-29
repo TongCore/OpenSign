@@ -4,19 +4,21 @@ permissions:
   contents: read
 jobs:
   core:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: swiftc App/InstallPolicy.swift Tests/main.swift -o /tmp/check-policy && /tmp/check-policy
       - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18
           echo "int main(void) { return 0; }" > /tmp/test-app.c
-          clang -target arm64-apple-ios15.0 -c /tmp/test-app.c -o /tmp/test-app.o
-          ld64.lld -arch arm64 -platform_version ios 15.0 15.0 -e _main -adhoc_codesign /tmp/test-app.o -o /tmp/test-app
+          clang-18 -target arm64-apple-ios15.0 -c /tmp/test-app.c -o /tmp/test-app.o
+          /usr/lib/llvm-18/bin/ld64.lld -arch arm64 -platform_version ios 15.0 15.0 -e _main -adhoc_codesign /tmp/test-app.o -o /tmp/test-app
           SAMPLE=/tmp/test-app bash test.sh
   iphone:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: brew install xcodegen
       - run: xcodegen generate
       - run: xcodebuild -project OpenSign.xcodeproj -scheme OpenSign -destination 'generic/platform=iOS' -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
@@ -24,7 +26,11 @@ jobs:
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/OpenSign.app Payload/
           zip -ry OpenSign-unsigned.ipa Payload
-      - uses: actions/upload-artifact@v4
+          unzip -tq OpenSign-unsigned.ipa
+          test -s Payload/OpenSign.app/Assets.car
+          test -x Payload/OpenSign.app/OpenSign
+          plutil -lint Payload/OpenSign.app/Info.plist
+      - uses: actions/upload-artifact@v6
         with:
           name: OpenSign-unsigned
           path: OpenSign-unsigned.ipa
