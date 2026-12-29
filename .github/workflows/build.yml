@@ -1,5 +1,14 @@
 name: Build
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mac:
+        description: macOS runner
+        type: choice
+        default: macos-15-intel
+        options: [macos-latest, macos-15-intel]
 permissions:
   contents: read
 jobs:
@@ -16,7 +25,7 @@ jobs:
           /usr/lib/llvm-18/bin/ld64.lld -arch arm64 -platform_version ios 15.0 15.0 -e _main -adhoc_codesign /tmp/test-app.o -o /tmp/test-app
           SAMPLE=/tmp/test-app bash test.sh
   iphone:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.mac || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v6
       - run: brew install xcodegen
