@@ -18,6 +18,7 @@ struct Studio: View {
     @State private var projects: [Project] = []
     @State private var active: Project?
     @State private var showing = false
+    @State private var confirmMismatch = false
     @State private var search = ""
     @State private var alphabetical = false
     @State private var selecting = false
@@ -88,7 +89,7 @@ struct Studio: View {
         }.disabled(done)
     }
 
-    @MainActor func process(_ url: URL?) async {
+    @MainActor func process(_ url: URL?, allowIDMismatch: Bool = false) async {
         busy = true
         let input = job, type = kind, secret = password
         defer { busy = false }
@@ -113,7 +114,7 @@ struct Studio: View {
                 }.value
             } else {
                 password = ""
-                _ = try await Task.detached { try input.sign(secret) }.value
+                _ = try await Task.detached { try input.sign(secret, allowIDMismatch: allowIDMismatch) }.value
                 storeChanges()
                 showing = false
                 clear()
@@ -144,10 +145,12 @@ struct Studio: View {
                         pick("描述文件", "mobileprovision", "doc.badge.gearshape", !job.detail.isEmpty)
                         if !job.detail.isEmpty { Text(job.detail).font(.footnote).textSelection(.enabled) }
                         if job.app != nil && !job.detail.isEmpty {
-                            if job.matchesProfile {
+                            if !job.validIdentifier {
+                                Label("请填写格式有效的 Bundle ID", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                            } else if job.matchesProfile {
                                 Label("Bundle ID 与描述文件匹配", systemImage: "checkmark.circle").foregroundStyle(.green)
                             } else {
-                                Label("Bundle ID 不匹配，请修改标识或更换描述文件", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                                Label("标识不匹配，强制签名后可能无法安装", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                                 if !job.target.contains("*") {
                                     Button("使用 " + job.target) { job.identifier = job.target }
                                 }
@@ -176,10 +179,20 @@ struct Studio: View {
         .safeAreaInset(edge: .bottom) {
             HStack {
                 Button("保存项目") { showing = false }.buttonStyle(.bordered)
-                Button { Task { await process(nil) } } label: {
-                    Label("签名并保存", systemImage: "signature").frame(maxWidth: .infinity)
+                Button {
+                    if job.matchesProfile { Task { await process(nil) } }
+                    else { confirmMismatch = true }
+                } label: {
+                    Label(job.validIdentifier && !job.target.isEmpty && !job.matchesProfile ? "强制签名" : "签名并保存",
+                          systemImage: "signature").frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent)
-                 .disabled(!job.hasKey || !job.matchesProfile || job.name.isEmpty || job.output.isEmpty)
+                 .disabled(!job.hasKey || !job.validIdentifier || job.target.isEmpty || job.name.isEmpty || job.output.isEmpty || busy)
+                 .alert("保留当前 Bundle ID 强制签名？", isPresented: $confirmMismatch) {
+                     Button("取消", role: .cancel) {}
+                     Button("仍然签名") { Task { await process(nil, allowIDMismatch: true) } }
+                 } message: {
+                     Text("当前标识：" + job.identifier + "\n描述文件：" + job.target + "\n本次仅尝试签名和导出，iOS 可能拒绝安装或启动。")
+                 }
             }.controlSize(.large).padding().background(.ultraThinMaterial)
         }
     }

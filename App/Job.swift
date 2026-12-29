@@ -90,18 +90,23 @@ struct Job {
         version = info["CFBundleShortVersionString"] as? String ?? "—"
     }
 
+    var validIdentifier: Bool {
+        identifier.range(of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\z"#, options: .regularExpression) != nil
+    }
+
     var matchesProfile: Bool {
-        guard identifier.range(of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\z"#, options: .regularExpression) != nil else { return false }
+        guard validIdentifier else { return false }
         if target == "*" || identifier == target { return true }
         return target.hasSuffix(".*") && identifier.hasPrefix(String(target.dropLast()))
     }
 
-    func sign(_ password: String) throws -> URL {
+    func sign(_ password: String, allowIDMismatch: Bool = false) throws -> URL {
         guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               output.utf8.count <= 190, !output.hasPrefix("."),
               output.rangeOfCharacter(from: CharacterSet(charactersIn: "/:\\").union(.controlCharacters)) == nil
         else { throw Failure("请输入有效的输出文件名，不能包含路径分隔符") }
-        guard let root = app, hasKey, expiration > Date(), matchesProfile
+        guard let root = app, hasKey, expiration > Date(), validIdentifier, !target.isEmpty,
+              matchesProfile || allowIDMismatch
         else { throw Failure("请检查 Bundle ID、证书和描述文件有效期") }
         let info = root.appendingPathComponent("Info.plist")
         var p = try plist(info)
