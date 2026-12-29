@@ -3,13 +3,14 @@ import SwiftUI
 import Network
 import ZIPFoundation
 import UIKit
-import WebKit
+import SafariServices
 
 // 本地安装服务：在本机起一个 HTTP 服务（127.0.0.1:8765）托管已签名 IPA，
 // manifest 默认走服务器 plist 端点生成（HTTPS，满足 itms-services 要求），
 // 端点把 fetchurl 指回手机本地的 http://127.0.0.1:8765/app.ipa，
-// IPA 本体不出手机。itms-services 链接指向该端点，并通过 WebView 跳转
-// 触发安装，绕开 iOS 18 对 App 直接打开 itms-services 的 entitlement 限制。
+// IPA 本体不出手机。安装触发两种方式都给：直接 openURL itms-services，
+// 以及 SFSafariViewController 打开服务器安装跳转页再跳 itms-services。
+// 旧版用 WKWebView 跳 itms-services，WebView 不处理该 scheme，真机唤不起。
 // 安装页填了自有 HTTPS 地址时，改走该地址反代本机端口的旧路子。
 
 struct IPAMeta {
@@ -103,12 +104,24 @@ final class InstallServer: ObservableObject {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
-    var installLink: URL? {
+    var installLink: URL? { Self.itmsLink(manifest: manifestURL) }
+    var safariInstallPage: URL? { Self.jumpPage(manifest: manifestURL) }
+
+    static func itmsLink(manifest: String) -> URL? {
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&=?")
-        guard let encoded = manifestURL.addingPercentEncoding(withAllowedCharacters: allowed)
+        guard let encoded = manifest.addingPercentEncoding(withAllowedCharacters: allowed)
         else { return nil }
         return URL(string: "itms-services://?action=download-manifest&url=" + encoded)
+    }
+
+    // 服务器安装跳转页：Safari 打开后自动跳 itms-services，页面留手动链接
+    static func jumpPage(manifest: String) -> URL? {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        guard let encoded = manifest.addingPercentEncoding(withAllowedCharacters: allowed)
+        else { return nil }
+        return URL(string: "https://music.xn--1lqq7iexp1vp.com/plist/install?manifest=" + encoded)
     }
 
     func start(ipa: URL, meta: IPAMeta) {
@@ -283,7 +296,9 @@ struct InstallView: View {
     @AppStorage("installHTTPSBase") private var httpsBase = ""
     @State private var meta: IPAMeta?
     @State private var errorText = ""
-    @State private var installLink: InstallLinkItem?
+    @State private var safariPage: InstallLinkItem?
+    @State private var uploadedManifest = ""
+    @State private var installError = ""
     @State private var uploading = false
     @State private var uploadProgress = 0.0
     @State private var uploadError = ""
@@ -319,17 +334,20 @@ struct InstallView: View {
                 Section {
                     Button {
                         guard let link = server.installLink else { return }
-                        // 给系统留一点后台时间拉 manifest 和 IPA
-                        var taskID: UIBackgroundTaskIdentifier = .invalid
-                        taskID = UIApplication.shared.beginBackgroundTask {
-                            UIApplication.shared.endBackgroundTask(taskID)
-                        }
-                        // iOS 18 起 App 直接 open itms-services 需要 entitlement，
-                        // 改用 WebView 跳转触发系统安装
-                        installLink = InstallLinkItem(url: link)
+                        openDirect(link)
                     } label: {
-                        Label("安装到本机", systemImage: "arrow.down.app.fill")
+                        Label("安装到本机（直接）", systemImage: "arrow.down.app.fill")
                     }.disabled(!server.running || meta == nil)
+                    Button {
+                        guard let page = server.safariInstallPage else { return }
+                        keepAlive()
+                        safariPage = InstallLinkItem(url: page)
+                    } label: {
+                        Label("安装到本机（Safari）", systemImage: "safari.fill")
+                    }.disabled(!server.running || meta == nil)
+                    if !installError.isEmpty {
+                        Label(installError, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    }
                     if server.running {
                         Button("停止服务", role: .destructive) { server.stop() }
                     } else {
@@ -344,6 +362,22 @@ struct InstallView: View {
                     }.disabled(meta == nil || uploading)
                     if uploading {
                         ProgressView(value: uploadProgress)
+                    }
+                    if !uploadedManifest.isEmpty {
+                        Button {
+                            if let link = InstallServer.itmsLink(manifest: uploadedManifest) {
+                                openDirect(link)
+                            }
+                        } label: {
+                            Label("上传包安装（直接）", systemImage: "arrow.down.app.fill")
+                        }
+                        Button {
+                            if let page = InstallServer.jumpPage(manifest: uploadedManifest) {
+                                safariPage = InstallLinkItem(url: page)
+                            }
+                        } label: {
+                            Label("上传包安装（Safari）", systemImage: "safari.fill")
+                        }
                     }
                     if !uploadError.isEmpty {
                         Label(uploadError, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -372,8 +406,8 @@ struct InstallView: View {
             .onChange(of: httpsBase) { _, value in
                 server.httpsBase = value
             }
-            .sheet(item: $installLink) { item in
-                InstallWebView(link: item.url)
+            .sheet(item: $safariPage) { item in
+                SafariView(url: item.url)
                     .ignoresSafeArea()
             }
         }
@@ -410,14 +444,33 @@ struct InstallView: View {
                     uploadError = "上传失败，服务器没返回安装清单"
                     return
                 }
-                var linkAllowed = CharacterSet.urlQueryAllowed
-                linkAllowed.remove(charactersIn: "&=?")
-                guard let encoded = manifest.addingPercentEncoding(withAllowedCharacters: linkAllowed),
-                      let link = URL(string: "itms-services://?action=download-manifest&url=" + encoded)
-                else { uploadError = "安装链接生成失败"; return }
-                installLink = InstallLinkItem(url: link)
+                uploadedManifest = manifest
+                // 上传完默认走 Safari 跳转页，装不了再点上面的直接安装
+                if let page = InstallServer.jumpPage(manifest: manifest) {
+                    safariPage = InstallLinkItem(url: page)
+                }
             }
         }.resume()
+    }
+
+    private func keepAlive() {
+        // 给系统留一点后台时间拉 manifest 和 IPA
+        var taskID: UIBackgroundTaskIdentifier = .invalid
+        taskID = UIApplication.shared.beginBackgroundTask {
+            UIApplication.shared.endBackgroundTask(taskID)
+        }
+    }
+
+    private func openDirect(_ link: URL) {
+        keepAlive()
+        installError = ""
+        UIApplication.shared.open(link) { ok in
+            if !ok {
+                DispatchQueue.main.async {
+                    installError = "直接安装被系统拦了，试试 Safari 安装"
+                }
+            }
+        }
     }
 
     private func startServer() {
@@ -437,30 +490,14 @@ struct InstallLinkItem: Identifiable {
     var id: String { url.absoluteString }
 }
 
-// 用 WebView 跳转 itms-services 触发系统安装，
-// 绕开 iOS 18 对 App 直接打开 itms-services 的 entitlement 限制。
-struct InstallWebView: UIViewRepresentable {
-    let link: URL
-
-    func makeUIView(context: Context) -> WKWebView {
-        let webView = WKWebView()
-        let target = link.absoluteString
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "'", with: "\\'")
-        let html = """
-        <!doctype html><html><head><meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        </head><body style="font-family:-apple-system;text-align:center;padding-top:80px">
-        <p>正在唤起系统安装…</p>
-        <p><a href="\(target)">没有自动开始？点这里安装</a></p>
-        <script>window.location.href = '\(target)';</script>
-        </body></html>
-        """
-        webView.loadHTMLString(html, baseURL: nil)
-        return webView
+// SFSafariViewController 打开服务器安装跳转页，页面再跳 itms-services。
+// WKWebView 不处理 itms-services scheme，真机停在唤起页装不了，不要再用。
+struct SafariView: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        SFSafariViewController(url: url)
     }
-
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
 }
 
 final class UploadDelegate: NSObject, URLSessionTaskDelegate {
