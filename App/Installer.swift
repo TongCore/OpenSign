@@ -284,6 +284,9 @@ struct InstallView: View {
     @State private var meta: IPAMeta?
     @State private var errorText = ""
     @State private var installLink: InstallLinkItem?
+    @State private var uploading = false
+    @State private var uploadProgress = 0.0
+    @State private var uploadError = ""
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -333,6 +336,21 @@ struct InstallView: View {
                         Button("启动服务") { startServer() }.disabled(meta == nil)
                     }
                 }
+                Section {
+                    Button {
+                        uploadAndInstall()
+                    } label: {
+                        Label(uploading ? "上传中…" : "上传安装", systemImage: "icloud.and.arrow.up.fill")
+                    }.disabled(meta == nil || uploading)
+                    if uploading {
+                        ProgressView(value: uploadProgress)
+                    }
+                    if !uploadError.isEmpty {
+                        Label(uploadError, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    }
+                } footer: {
+                    Text("把 IPA 上传到服务器临时托管再安装，链接随机不可猜，1 小时后自动删除。")
+                }
             }
             .navigationTitle("安装")
             .navigationBarTitleDisplayMode(.inline)
@@ -359,6 +377,47 @@ struct InstallView: View {
                     .ignoresSafeArea()
             }
         }
+    }
+
+    private func uploadAndInstall() {
+        guard let meta else { return }
+        uploading = true
+        uploadProgress = 0
+        uploadError = ""
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        func enc(_ v: String) -> String { v.addingPercentEncoding(withAllowedCharacters: allowed) ?? v }
+        let query = "bundleid=\(enc(meta.identifier))&name=\(enc(meta.title))&version=\(enc(meta.version))"
+        guard let endpoint = URL(string: "https://music.xn--1lqq7iexp1vp.com/plist/upload?" + query)
+        else { uploading = false; return }
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        let delegate = UploadDelegate { progress in
+            DispatchQueue.main.async { uploadProgress = progress }
+        }
+        let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+        session.uploadTask(with: request, fromFile: url) { data, response, error in
+            DispatchQueue.main.async {
+                uploading = false
+                if let error {
+                    uploadError = "上传失败：" + error.localizedDescription
+                    return
+                }
+                guard let data,
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let manifest = obj["manifest"] as? String else {
+                    uploadError = "上传失败，服务器没返回安装清单"
+                    return
+                }
+                var linkAllowed = CharacterSet.urlQueryAllowed
+                linkAllowed.remove(charactersIn: "&=?")
+                guard let encoded = manifest.addingPercentEncoding(withAllowedCharacters: linkAllowed),
+                      let link = URL(string: "itms-services://?action=download-manifest&url=" + encoded)
+                else { uploadError = "安装链接生成失败"; return }
+                installLink = InstallLinkItem(url: link)
+            }
+        }.resume()
     }
 
     private func startServer() {
@@ -402,4 +461,15 @@ struct InstallWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
+
+final class UploadDelegate: NSObject, URLSessionTaskDelegate {
+    let onProgress: (Double) -> Void
+    init(onProgress: @escaping (Double) -> Void) { self.onProgress = onProgress }
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didSendBodyData bytesSent: Int64, totalBytesSent: Int64,
+                    totalBytesExpectedToSend: Int64) {
+        guard totalBytesExpectedToSend > 0 else { return }
+        onProgress(Double(totalBytesSent) / Double(totalBytesExpectedToSend))
+    }
 }
