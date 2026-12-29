@@ -26,11 +26,15 @@ jobs:
           /usr/lib/llvm-18/bin/ld64.lld -arch arm64 -platform_version ios 15.0 15.0 -e _main -adhoc_codesign /tmp/test-app.o -o /tmp/test-app
           SAMPLE=/tmp/test-app bash test.sh
   iphone:
-    runs-on: ${{ inputs.mac || 'macos-latest' }}
+    runs-on: ${{ inputs.mac || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v6
-      - run: brew install xcodegen
-      - run: xcodegen generate
+      - name: Generate project with XcodeGen 2.49.1
+        run: |
+          curl --fail --location --retry 3 --max-time 90 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
       - run: xcodebuild -project OpenSign.xcodeproj -scheme OpenSign -destination 'generic/platform=iOS' -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
       - run: |
           mkdir Payload
