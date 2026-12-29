@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 @main
 struct OpenSign: App {
     init() { try? Job.fm.removeItem(at: Job.base) }
-    var body: some Scene { WindowGroup { Studio().tint(.teal) } }
+    var body: some Scene { WindowGroup { Studio() } }
 }
 
 struct Studio: View {
@@ -15,21 +15,66 @@ struct Studio: View {
     @State private var busy = false
     @State private var message = ""
     @State private var files: [URL] = []
-    @State private var page = 0
-    @State private var deleting: URL?
+    @State private var projects: [Project] = []
+    @State private var active: Project?
+    @State private var showing = false
+    @State private var search = ""
+    @State private var alphabetical = false
+    @State private var selecting = false
+    @State private var selected = Set<URL>()
+    @State private var pending: [URL] = []
+    @State private var discover = false
+    @AppStorage("ruby") private var ruby = false
+    @AppStorage("home") private var home = 0
+    @State private var started = false
+    @Environment(\.colorScheme) var scheme
+    let titles = ["项目","应用","文件","设置"]
+    let icons = ["shippingbox.fill","tray.full.fill","folder.fill","gearshape.fill"]
+    var accent: Color { ruby ? Color(red: 0.72, green: 0.14, blue: 0.32) : Color(red: 0.09, green: 0.48, blue: 0.38) }
+    var paper: Color { scheme == .dark ? Color(.systemGroupedBackground) : Color(red: 0.957, green: 0.946, blue: 0.925) }
 
     func refresh() {
-        files = ((try? Job.fm.contentsOfDirectory(at: Job.library, includingPropertiesForKeys: [.creationDateKey])) ?? [])
-            .filter { $0.pathExtension == "ipa" }
-            .sorted { ($0.created ?? .distantPast) > ($1.created ?? .distantPast) }
+        do {
+            projects = try Project.all()
+            files = try Job.fm.contentsOfDirectory(at: Job.library, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension.lowercased() == "ipa" }
+        } catch { message = error.localizedDescription }
     }
-
-    func reset() {
-        try? Job.fm.removeItem(at: job.folder)
+    func clear() {
+        active = nil
+        let folder = job.folder
+        Task.detached { try? Job.fm.removeItem(at: folder) }
         job = Job()
         password = ""
     }
-
+    func storeChanges() {
+        guard var item = active else { return }
+        item.name = job.name
+        item.identifier = job.identifier
+        item.output = job.output
+        item.compress = job.compress
+        do { try item.save(); refresh() } catch { message = error.localizedDescription }
+    }
+    func present(_ input: Job, _ item: Project) {
+        active = item
+        job = input
+        job.output = item.output
+        job.compress = item.compress
+        page = 0
+        showing = true
+    }
+    func open(_ item: Project) {
+        guard !busy else { return }
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let input = try await Task.detached { try item.open() }.value
+                present(input, item)
+            } catch { message = error.localizedDescription }
+        }
+    }
+    func choose(_ ext: String) { kind = ext; picking = true }
     func pick(_ title: String, _ ext: String, _ icon: String, _ done: Bool) -> some View {
         Button {
             kind = ext
@@ -50,6 +95,12 @@ struct Studio: View {
         do {
             if let url {
                 guard url.pathExtension.lowercased() == type else { throw Failure("请选择 ." + type + " 文件") }
+                if type == "ipa" {
+                    let (input, item) = try await Task.detached { try Project.create(url) }.value
+                    refresh()
+                    present(input, item)
+                    return
+                }
                 job = try await Task.detached {
                     var copy = input
                     do { try copy.load(url, kind: type) }
@@ -63,34 +114,30 @@ struct Studio: View {
             } else {
                 password = ""
                 _ = try await Task.detached { try input.sign(secret) }.value
-                reset()
-                refresh()
+                storeChanges()
+                showing = false
+                clear()
                 page = 1
             }
         } catch { message = error.localizedDescription }
     }
 
-    var body: some View {
-        TabView(selection: $page) {
-            NavigationStack {
-                Form {
-                    Section {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Image(systemName: "signature").font(.largeTitle)
-                            Text(job.app == nil ? "新建签名" : job.name).font(.title.bold())
-                            Text(job.app == nil ? "所有文件均在此设备上处理" : "版本 " + job.version)
-                                .font(.subheadline)
-                        }
-                        .foregroundStyle(.white).padding(6)
-                        .listRowBackground(LinearGradient(colors: [Color(red: 0.02, green: 0.38, blue: 0.34), .teal], startPoint: .leading, endPoint: .bottomTrailing))
-                    }
-                    Section("应用") {
-                        pick("导入 IPA", "ipa", "shippingbox", job.app != nil)
-                        if job.app != nil {
-                            TextField("显示名称", text: $job.name)
-                            TextField("Bundle ID", text: $job.identifier).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        }
-                    }
+    var detail: some View {
+        Form {
+            Section("应用信息 · " + job.version) {
+                TextField("显示名称", text: $job.name)
+                TextField("Bundle ID", text: $job.identifier).textInputAutocapitalization(.never).autocorrectionDisabled()
+            }
+            Section("输出文件名") {
+                HStack {
+                    TextField("文件名", text: $job.output).autocorrectionDisabled()
+                    Text(".ipa").foregroundStyle(.secondary)
+                }
+                Picker("压缩", selection: $job.compress) {
+                    Text("快速 · 不压缩").tag(false)
+                    Text("标准压缩").tag(true)
+                }.pickerStyle(.segmented)
+            }
                     Section {
                         pick("签名证书", "p12", "key", job.hasKey)
                         SecureField("P12 密码（可为空）", text: $password)
@@ -107,41 +154,152 @@ struct Studio: View {
                             }
                         }
                     } header: { Text("签名身份") } footer: {
-                        Text("仅使用可信、获授权的应用和证书。成功或重置后清理临时文件。")
+                        Text("仅使用可信、获授权的应用和证书。成功或离开详情后清理临时文件。")
                     }
-                    Button { Task { await process(nil) } } label: {
-                        Label("签名并保存", systemImage: "checkmark.seal.fill").frame(maxWidth: .infinity).padding(6)
-                    }.buttonStyle(.borderedProminent)
-                        .disabled(job.app == nil || !job.hasKey || job.detail.isEmpty || job.name.isEmpty || !job.matchesProfile)
-                }
-                .navigationTitle("OpenSign")
-                .toolbar { Button("重置") { reset() } }
-            }.tabItem { Label("项目", systemImage: "cube") }.tag(0)
-            NavigationStack {
-                List(files, id: \.self) { file in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(file.lastPathComponent).font(.headline)
-                        if let date = file.created { Text(date.formatted()).font(.caption).foregroundStyle(.secondary) }
-                        ShareLink(item: file) { Label("导出 IPA", systemImage: "square.and.arrow.up") }
-                    }.swipeActions { Button("删除", role: .destructive) { deleting = file } }
-                }
-                .overlay { if files.isEmpty { ContentUnavailableView("暂无签名记录", systemImage: "tray") } }
-                .navigationTitle("已签名").onAppear { refresh() }
-                .alert("删除本地 IPA？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
-                    Button("删除", role: .destructive) {
-                        if let file = deleting {
-                            do { try Job.fm.removeItem(at: file); refresh() }
-                            catch { message = error.localizedDescription }
+            if job.hasKey || !job.detail.isEmpty {
+                Button("清除本次签名身份", role: .destructive) {
+                    for url in [job.key, job.profile, job.folder.appendingPathComponent("profile.plist")] {
+                        if Job.fm.fileExists(atPath: url.path) {
+                            do { try Job.fm.removeItem(at: url) } catch { message = error.localizedDescription }
                         }
                     }
-                    Button("取消", role: .cancel) {}
+                    job.hasKey = false
+                    job.detail = ""
+                    job.target = ""
+                    password = ""
                 }
-            }.tabItem { Label("文件", systemImage: "folder") }.tag(1)
-            NavigationStack {
-                List {
-                    Section("OpenSign · 0.1") {
+            }
+        }
+        .scrollContentBackground(.hidden).background(paper)
+        .navigationTitle("项目详情").navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(busy)
+        .safeAreaInset(edge: .bottom) {
+            HStack {
+                Button("保存项目") { showing = false }.buttonStyle(.bordered)
+                Button { Task { await process(nil) } } label: {
+                    Label("签名并保存", systemImage: "signature").frame(maxWidth: .infinity)
+                }.buttonStyle(.borderedProminent)
+                 .disabled(!job.hasKey || !job.matchesProfile || job.name.isEmpty || job.output.isEmpty)
+            }.controlSize(.large).padding().background(.ultraThinMaterial)
+        }
+    }
+
+    var rows: [URL] {
+        let urls = page == 0 ? projects.map(\.folder) : files
+        return urls.filter { search.isEmpty || title($0).localizedCaseInsensitiveContains(search) ||
+            (item($0)?.identifier.localizedCaseInsensitiveContains(search) ?? false) }
+        .sorted { a,b in
+            if alphabetical { return title(a).localizedStandardCompare(title(b)) == .orderedAscending }
+            return (a.created ?? .distantPast) > (b.created ?? .distantPast)
+        }
+    }
+    func item(_ url: URL) -> Project? { projects.first { $0.folder == url } }
+    func title(_ url: URL) -> String { item(url)?.name ?? url.deletingPathExtension().lastPathComponent }
+    func finishSelection() { selected.removeAll(); selecting = false }
+
+    @ViewBuilder func actions(_ url: URL) -> some View {
+        if let project = item(url) {
+            Button("项目详情", systemImage: "slider.horizontal.3") { open(project) }
+            ShareLink(item: project.source) { Label("分享原始 IPA", systemImage: "square.and.arrow.up") }
+        } else {
+            Button("新建项目并重签", systemImage: "signature") {
+                kind = "ipa"
+                Task { await process(url) }
+            }
+            ShareLink(item: url) { Label("分享 IPA", systemImage: "square.and.arrow.up") }
+        }
+        Button("删除", systemImage: "trash", role: .destructive) { pending = [url] }
+    }
+
+    func row(_ url: URL) -> some View {
+        let project = item(url)
+        return HStack(spacing: 12) {
+            Button {
+                if selecting {
+                    if !selected.insert(url).inserted { selected.remove(url) }
+                } else if let project { open(project) }
+                else { info = url }
+            } label: {
+                HStack(spacing: 12) {
+                    if selecting { Image(systemName: selected.contains(url) ? "checkmark.circle.fill" : "circle") }
+                    Image(systemName: project == nil ? "checkmark.seal.fill" : "cube.fill")
+                        .font(.title2).frame(width: 46,height: 46).foregroundStyle(accent)
+                        .background(accent.opacity(0.11),in: RoundedRectangle(cornerRadius: 13))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title(url)).font(.headline).lineLimit(2)
+                        if let project {
+                            Text(project.identifier).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text("v" + project.version).font(.caption2).foregroundStyle(accent)
+                        } else {
+                            Text(url.sizeLabel + " · " + (url.created?.formatted() ?? "")).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if !selecting {
+                if project != nil { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
+                else { Menu { actions(url) } label: { Image(systemName: "ellipsis.circle").frame(width: 36,height: 44) } }
+            }
+        }
+        .padding(14).background(Color(.secondarySystemGroupedBackground),in: RoundedRectangle(cornerRadius: 20))
+        .contextMenu { if !selecting { actions(url) } }
+    }
+
+    @State private var info: URL?
+    var collection: some View {
+        ScrollView {
+            LazyVStack(spacing: 10) {
+                HStack {
+                    Image(systemName: "magnifyingglass")
+                    TextField("搜索" + titles[page], text: $search).autocorrectionDisabled()
+                    if !search.isEmpty { Button("清空") { search = "" } }
+                }.padding(12).background(.thinMaterial,in: Capsule())
+                if rows.isEmpty {
+                    ContentUnavailableView {
+                        Label(search.isEmpty ? (page == 0 ? "新建第一个项目" : "还没有已签名应用") : "没有匹配项", systemImage: icons[page])
+                    } description: {
+                        Text(page == 0 ? "导入 IPA 后可随时回来编辑项目。" : "签名完成后，在这里分享或重新签名。")
+                    } actions: {
+                        Button("导入 IPA") { choose("ipa") }.buttonStyle(.borderedProminent)
+                    }.padding(.top,50)
+                }
+                ForEach(rows,id: \.self) { url in row(url) }
+            }.padding(.horizontal).padding(.vertical,10)
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if selecting { Button("全选") { selected = Set(rows) } }
+                else {
+                    Menu {
+                        Button("选择",systemImage:"checkmark.circle") { selecting = true }
+                        Picker("排序",selection:$alphabetical) {
+                            Text("最新优先").tag(false)
+                            Text("按名称").tag(true)
+                        }
+                    } label: { Image(systemName:"list.bullet").roundKey() }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                if selecting { Button("完成") { finishSelection() } }
+                else { Button { choose("ipa") } label: { Image(systemName:"plus").roundKey() }.accessibilityLabel("导入 IPA") }
+            }
+        }
+    }
+
+    var settings: some View {
+        List {
+            Section("外观与导航") {
+                Toggle("酒红色强调色", isOn: $ruby)
+                Picker("默认启动页", selection: $home) {
+                    ForEach(0..<4,id: \.self) { i in Text(titles[i]).tag(i) }
+                }
+                LabeledContent("本地项目", value: String(projects.count))
+                LabeledContent("已签名应用", value: String(files.count))
+            }
+                    Section("OpenSign · 0.2") {
                         Text("本地签名不保证可安装。请确认设备已获授权，且应用所需能力与描述文件一致。")
-                        Text("临时文件在重置、签名成功或下次冷启动时清理。导出的 IPA 会保留至手动删除。")
+                        Text("临时文件在退出项目、签名成功或下次冷启动时清理。导出的 IPA 会保留至手动删除。")
                     }
                     Section("开源许可证") {
                         ForEach(["OpenSign · MIT","zsign · MIT","ZIPFoundation · MIT","OpenSSL · Apache 2.0"], id: \.self) { item in
@@ -153,8 +311,96 @@ struct Studio: View {
                             }
                         }
                     }
-                }.navigationTitle("关于")
-            }.tabItem { Label("关于", systemImage: "info.circle") }.tag(2)
+        }.scrollContentBackground(.hidden)
+    }
+    var dock: some View {
+        HStack(spacing: 9) {
+            HStack(spacing: 0) {
+                ForEach(0..<4,id: \.self) { i in
+                    Button {
+                        search = ""
+                        page = i
+                        refresh()
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: icons[i]).font(.system(size: 19))
+                            Text(titles[i]).font(.caption2.bold())
+                        }
+                        .frame(maxWidth: .infinity,minHeight: 49)
+                        .foregroundStyle(page == i ? accent : Color.primary)
+                        .background(page == i ? accent.opacity(0.12) : Color.clear,in: Capsule())
+                    }
+                }
+            }.padding(5).background(.regularMaterial,in: Capsule())
+            Button { discover = true } label: {
+                Image(systemName:"safari.fill").font(.title2).frame(width:58,height:58)
+                    .background(.regularMaterial,in: Circle())
+            }.accessibilityLabel("发现")
+        }.padding(.horizontal,14).padding(.bottom,3).shadow(color:.black.opacity(0.09),radius:10,y:4)
+    }
+
+    var mainPage: some View {
+        Group {
+            switch page {
+            case 2: FileShelf(folder: Job.library.appendingPathComponent("Files",isDirectory:true))
+            case 3: settings
+            default: collection
+            }
+        }
+        .background(paper.ignoresSafeArea())
+        .navigationTitle(selecting ? "已选 " + String(selected.count) : titles[page])
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) {
+            if selecting {
+                Button("删除所选（" + String(selected.count) + "）",role:.destructive) { pending = Array(selected) }
+                    .buttonStyle(.bordered).disabled(selected.isEmpty).padding()
+            } else { dock }
+        }
+        .navigationDestination(isPresented: $showing) { detail }
+    }
+
+    var body: some View {
+        NavigationStack { mainPage }
+        .tint(accent)
+        .onAppear {
+            if !started { page = (0..<4).contains(home) ? home : 0; started = true }
+            refresh()
+        }
+        .onChange(of: showing) { _, visible in
+            if !visible && active != nil { storeChanges(); clear() }
+        }
+        .onChange(of: page) { _, _ in search = ""; finishSelection() }
+        .sheet(isPresented: $discover) {
+            NavigationStack {
+                List {
+                    Section("使用指南") {
+                        Text("1. 在项目页点 + 导入自己有权使用的 IPA。原包会保留在本机。")
+                        Text("2. 在详情中编辑名称和标识，再选择 P12 与描述文件。")
+                        Text("3. 签名后在应用页长按分享。安装需要另行使用受支持的设备工具。")
+                    }
+                    Link("OpenSign 开源仓库",destination: URL(string:"https://github.com/xiaotong123520/OpenSign")!)
+                }.navigationTitle("发现").toolbar { Button("完成") { discover = false } }
+            }.presentationDetents([.medium,.large])
+        }
+        .sheet(isPresented: Binding(get: { info != nil }, set: { if !$0 { info = nil } })) {
+            if let url = info {
+                VStack(spacing: 20) {
+                    Image(systemName:"checkmark.seal.fill").font(.largeTitle).foregroundStyle(accent)
+                    Text(url.lastPathComponent).font(.headline)
+                    Text(url.sizeLabel)
+                    Text("本地签名输出 · 未验证安装状态").font(.footnote)
+                    ShareLink(item:url) { Label("导出 IPA",systemImage:"square.and.arrow.up") }.buttonStyle(.borderedProminent)
+                }.padding().presentationDetents([.medium])
+            }
+        }
+        .confirmationDialog("删除选中的 " + String(pending.count) + " 项？此操作无法撤销。",isPresented: Binding(get: { !pending.isEmpty },set: { if !$0 { pending = [] } }),titleVisibility:.visible,presenting:pending) { targets in
+            Button("删除",role:.destructive) {
+                for url in targets {
+                    do { try Job.fm.removeItem(at:url) } catch { message = error.localizedDescription }
+                }
+                finishSelection()
+                refresh()
+            }
         }
         .disabled(busy)
         .overlay { if busy { ProgressView("正在处理，请保持前台").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18)) } }

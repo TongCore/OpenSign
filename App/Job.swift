@@ -14,6 +14,8 @@ struct Job {
     var app: URL?
     var name = ""
     var identifier = ""
+    var output = ""
+    var compress = true
     var version = ""
     var target = ""
     var detail = ""
@@ -95,6 +97,10 @@ struct Job {
     }
 
     func sign(_ password: String) throws -> URL {
+        guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              output.utf8.count <= 190, !output.hasPrefix("."),
+              output.rangeOfCharacter(from: CharacterSet(charactersIn: "/:\\").union(.controlCharacters)) == nil
+        else { throw Failure("请输入有效的输出文件名，不能包含路径分隔符") }
         guard let root = app, hasKey, expiration > Date(), matchesProfile
         else { throw Failure("请检查 Bundle ID、证书和描述文件有效期") }
         let info = root.appendingPathComponent("Info.plist")
@@ -107,8 +113,12 @@ struct Job {
             throw Failure(result == 1 ? "请检查密码、证书有效期及描述文件中的证书列表" : "签名失败，请检查应用是否已加密或损坏")
         }
         let tmp = folder.appendingPathComponent(UUID().uuidString + ".ipa")
-        try Self.fm.zipItem(at: payload, to: tmp, compressionMethod: .deflate)
-        let out = Self.library.appendingPathComponent(identifier + "-" + String(UUID().uuidString.prefix(8)) + ".ipa")
+        try Self.fm.zipItem(at: payload, to: tmp, compressionMethod: compress ? .deflate : .none)
+        let stem = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        var out = Self.library.appendingPathComponent(stem + ".ipa")
+        if Self.fm.fileExists(atPath: out.path) {
+            out = Self.library.appendingPathComponent(stem + "-" + String(UUID().uuidString.prefix(8)) + ".ipa")
+        }
         try Self.fm.moveItem(at: tmp, to: out)
         return out
     }
