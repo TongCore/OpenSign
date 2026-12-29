@@ -30,7 +30,10 @@ struct Studio: View {
     @State private var started = false
     @State private var page = 0
     @State private var rememberIdentity = false
-    @State private var hasDefault = IdentityVault.exists
+    @State private var identities = IdentityVault.ids
+    @State private var preferred = IdentityVault.preferred
+    @State private var selectedIdentity: String?
+    @State private var deletingID = ""
     @State private var forgetDefault = false
     @State private var restored = false
     @AppStorage("offerInstall") private var offerInstall = true
@@ -49,6 +52,7 @@ struct Studio: View {
         } catch { message = error.localizedDescription }
     }
     func clear() {
+        selectedIdentity = nil
         active = nil
         restored = false
         rememberIdentity = false
@@ -59,6 +63,7 @@ struct Studio: View {
     }
     func storeChanges() {
         guard var item = active else { return }
+        item.identityID = selectedIdentity ?? item.identityID
         item.name = job.name
         item.identifier = job.identifier
         item.output = job.output
@@ -68,19 +73,31 @@ struct Studio: View {
     func present(_ input: Job, _ item: Project) {
         active = item
         job = input
-        if IdentityVault.exists {
-            do {
-                var loaded = input
-                password = try IdentityVault.restore(into: &loaded)
-                job = loaded
-                restored = true
-            } catch { message = "默认身份无法加载，请重新导入。" + error.localizedDescription }
-        }
+        if let id = item.identityID ?? preferred { loadIdentity(id) }
         job.output = item.output
         job.compress = item.compress
         page = 0
         showing = true
     }
+    func loadIdentity(_ id: String) {
+        do {
+            var loaded = job
+            password = try IdentityVault.restore(id, into: &loaded)
+            job = loaded
+            selectedIdentity = id
+            restored = true
+        } catch { message = "项目身份不可用，请重新选择。" + error.localizedDescription }
+    }
+
+    func saved(_ id: String) {
+        identities = IdentityVault.ids
+        preferred = id
+        selectedIdentity = id
+        restored = true
+        rememberIdentity = false
+        storeChanges()
+    }
+
     func open(_ item: Project) {
         guard !busy else { return }
         busy = true
@@ -134,8 +151,7 @@ struct Studio: View {
                 var canPresent = true
                 if rememberIdentity {
                     do {
-                        try IdentityVault.save(input, password: secret)
-                        hasDefault = true
+                        saved(try IdentityVault.save(input, password: secret))
                     } catch {
                         canPresent = false
                         message = "IPA 已保存到应用页，但未能记住身份。" + error.localizedDescription
@@ -156,16 +172,14 @@ struct Studio: View {
         defer { busy = false }
         let current = job, secret = password
         do {
-            try await Task.detached {
+            let id = try await Task.detached {
                 guard current.expiration > Date(),
                       checkIdentity(current.key.path, current.profile.path, secret) == 1 else {
                     throw Failure("保存失败，请检查 P12 密码、有效期和描述文件中的证书。原默认身份未替换。")
                 }
-                try IdentityVault.save(current, password: secret)
+                return try IdentityVault.save(current, password: secret)
             }.value
-            hasDefault = true
-            restored = true
-            rememberIdentity = false
+            saved(id)
         } catch { message = error.localizedDescription }
     }
 
@@ -197,11 +211,18 @@ struct Studio: View {
                 }.pickerStyle(.segmented)
             }
                     Section {
-                        pick("签名证书", "p12", "key", job.hasKey)
-                        SecureField("P12 密码（可为空）", text: $password)
-                            .onChange(of: password) { _, _ in
-                                if restored && showing && !busy { restored = false }
+                        if !job.hasKey && job.detail.isEmpty && !identities.isEmpty {
+                            Menu("选择已保存的身份") {
+                                ForEach(identities, id: \.self) { id in
+                                    Button(IdentityVault.title(id)) { loadIdentity(id) }
+                                }
                             }
+                        }
+                        pick("签名证书", "p12", "key", job.hasKey)
+                        SecureField("P12 密码（可为空）", text: Binding(get: { password }, set: {
+                            password = $0
+                            restored = false
+                        }))
                         pick("描述文件", "mobileprovision", "doc.badge.gearshape", !job.detail.isEmpty)
                         if !job.detail.isEmpty { Text(job.detail).font(.footnote).textSelection(.enabled) }
                         if job.app != nil && !job.detail.isEmpty {
@@ -217,15 +238,15 @@ struct Studio: View {
                             }
                         }
                         if restored {
-                            Label("已载入本机默认签名身份", systemImage: "lock.fill")
+                            Label("已载入已保存的签名身份", systemImage: "lock.fill")
                         }
                         if job.hasKey && !job.detail.isEmpty {
                             if !restored {
-                                Button(hasDefault ? "验证并替换本机默认身份" : "验证并立即保存到本机") {
+                                Button("验证并另存为默认身份") {
                                     Task { await saveIdentityNow() }
                                 }
                             }
-                            Toggle(hasDefault ? "签名成功后更新默认身份" : "签名成功后记住身份", isOn: $rememberIdentity)
+                            if !restored { Toggle("签名成功后另存为默认身份", isOn: $rememberIdentity) }
                         }
                     } header: { Text("签名身份") } footer: {
                         Text("选择立即保存或开启记住身份，会将 P12、密码和描述文件加密保存在本机。打开项目时自动载入，可在设置中删除。")
@@ -237,7 +258,7 @@ struct Studio: View {
                 }
             }
             if job.hasKey || !job.detail.isEmpty {
-                Button("清除本次签名身份", role: .destructive) {
+                Button("更换身份（清空本次输入）", role: .destructive) {
                     for url in [job.key, job.profile, job.folder.appendingPathComponent("profile.plist")] {
                         if Job.fm.fileExists(atPath: url.path) {
                             do { try Job.fm.removeItem(at: url) } catch { message = error.localizedDescription }
@@ -392,20 +413,30 @@ struct Studio: View {
             }
             Section("签名与安装") {
                 Toggle("签名后打开安装页", isOn: $offerInstall)
-                if hasDefault {
-                    Button("删除本机默认签名身份", role: .destructive) { forgetDefault = true }
-                        .alert("删除已保存的证书、密码和描述文件？", isPresented: $forgetDefault) {
-                            Button("取消", role: .cancel) {}
-                            Button("删除", role: .destructive) {
-                                do { try IdentityVault.forget(); hasDefault = false }
-                                catch { message = error.localizedDescription }
-                            }
-                        }
-                } else {
-                    Text("在项目详情中可验证并立即保存，也可选择签名成功后保存。").font(.footnote)
+                NavigationLink("安装节点与诊断") { NodeSettings() }
+            }
+            Section("本机签名身份") {
+                if identities.isEmpty { Text("请在项目详情中导入并保存身份。") }
+                ForEach(identities, id: \.self) { id in
+                    Menu {
+                        Button("设为新项目默认") { IdentityVault.preferred = id; preferred = id }
+                        Button("删除", role: .destructive) { deletingID = id; forgetDefault = true }
+                    } label: {
+                        Label(IdentityVault.title(id), systemImage: preferred == id ? "star.fill" : "key")
+                    }
                 }
             }
-                    Section("OpenSign · 0.4.1") {
+            .alert("删除此身份？关联项目需重新选择证书。", isPresented: $forgetDefault) {
+                Button("取消", role: .cancel) {}
+                Button("删除", role: .destructive) {
+                    do {
+                        try IdentityVault.forget(deletingID)
+                        identities = IdentityVault.ids
+                        preferred = IdentityVault.preferred
+                    } catch { message = error.localizedDescription }
+                }
+            }
+                    Section("OpenSign · 0.5.0") {
                         Text("本地签名不保证可安装。请确认设备已获授权，且应用所需能力与描述文件一致。")
                         Text("临时文件在退出项目、签名成功或下次冷启动时清理。导出的 IPA 会保留至手动删除。")
                     }

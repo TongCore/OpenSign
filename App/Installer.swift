@@ -68,6 +68,7 @@ final class InstallServer: ObservableObject {
     private var ipaURL: URL?
     private var meta = IPAMeta()
     // 用户自己的 HTTPS 地址（反代到本机端口时填），为空则用局域网 HTTP 地址
+    @Published var node = InstallNodes.standard
     var httpsBase = ""
     private let queue = DispatchQueue(label: "opensign.install")
 
@@ -113,7 +114,7 @@ final class InstallServer: ObservableObject {
             "version=" + Self.encodeQueryValue(meta.version),
             "fetchurl=" + Self.encodeQueryValue(fetch)
         ].joined(separator: "&")
-        return "https://music.xn--1lqq7iexp1vp.com/plist/?" + query
+        return node + "/plist/?" + query
     }
 
     private static func encodeQueryValue(_ value: String) -> String {
@@ -123,19 +124,19 @@ final class InstallServer: ObservableObject {
     }
 
     var installLink: URL? { Self.itmsLink(manifest: manifestURL) }
-    var safariInstallPage: URL? { Self.jumpPage(manifest: manifestURL) }
+    var safariInstallPage: URL? { Self.jumpPage(manifest: manifestURL, node: node) }
 
     static func itmsLink(manifest: String) -> URL? {
         InstallPolicy.link(manifest)
     }
 
     // 服务器安装跳转页：Safari 打开后自动跳 itms-services，页面留手动链接
-    static func jumpPage(manifest: String) -> URL? {
+    static func jumpPage(manifest: String, node: String) -> URL? {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
         guard let encoded = manifest.addingPercentEncoding(withAllowedCharacters: allowed)
         else { return nil }
-        return URL(string: "https://music.xn--1lqq7iexp1vp.com/plist/install?manifest=" + encoded)
+        return URL(string: node + "/plist/install?manifest=" + encoded)
     }
 
     func start(ipa: URL, meta: IPAMeta) {
@@ -311,6 +312,12 @@ struct InstallView: View {
     let url: URL
     @ObservedObject private var server = InstallServer.shared
     @AppStorage("installHTTPSBase") private var httpsBase = ""
+    @AppStorage("installNodes") private var raw = ""
+    @AppStorage("remoteMode") private var remote = false
+    @State private var uploadedNode = ""
+    @State private var ranking: [String] = []
+    @State private var probeStatus = ""
+    @State private var checking = false
     @State private var meta: IPAMeta?
     @State private var errorText = ""
     @State private var safariPage: InstallLinkItem?
@@ -342,6 +349,21 @@ struct InstallView: View {
                     }
                 }
                 Section {
+                    Picker("安装方式", selection: $remote) {
+                        Text("本机提供 IPA").tag(false)
+                        Text("服务器托管").tag(true)
+                    }.pickerStyle(.segmented).disabled(uploading)
+                    Text(probeStatus).font(.footnote)
+                    Button("重新测速") { Task { await measure() } }.disabled(checking || uploading)
+                    if !ranking.isEmpty {
+                        Picker("优先节点", selection: $server.node) {
+                            ForEach(ranking, id: \.self) { Text($0).tag($0) }
+                        }.disabled(uploading)
+                    }
+                    if !installError.isEmpty { Text(installError).foregroundStyle(.orange) }
+                }
+                if !remote {
+                Section {
                     LabeledContent("服务状态", value: server.status)
                     if server.running {
                         Text(server.manifestURL).font(.footnote).textSelection(.enabled)
@@ -352,7 +374,7 @@ struct InstallView: View {
                 } header: {
                     Text("本地安装服务")
                 } footer: {
-                    Text("默认安装向 music.xn--1lqq7iexp1vp.com 发送应用名称、标识和版本，IPA 仅在本机提供。自定义 HTTPS 反代会开启局域网访问，修改后请重启服务。请保持前台，等待系统确认。")
+                    Text("默认安装向所选节点发送应用名称、标识和版本，IPA 仅在本机提供。自定义 HTTPS 反代会开启局域网访问，修改后请重启服务。请保持前台，等待系统确认。")
                 }
                 Section {
                     Button {
@@ -360,34 +382,33 @@ struct InstallView: View {
                         openDirect(link)
                     } label: {
                         Label("安装到本机（直接）", systemImage: "arrow.down.app.fill")
-                    }.disabled(!server.running || meta == nil)
+                    }.disabled(!server.running || meta == nil || checking || ranking.isEmpty)
                     Button {
                         guard let page = server.safariInstallPage else { return }
                         keepAlive()
                         safariPage = InstallLinkItem(url: page)
                     } label: {
                         Label("安装到本机（Safari）", systemImage: "safari.fill")
-                    }.disabled(!server.running || meta == nil)
-                    if !installError.isEmpty {
-                        Label(installError, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                    }
+                    }.disabled(!server.running || meta == nil || checking || ranking.isEmpty)
+
                     if server.running {
                         Button("停止服务", role: .destructive) { server.stop() }
                     } else {
                         Button("启动服务") { startServer() }.disabled(meta == nil)
                     }
                 }
+                } else {
                 Section {
                     Button {
                         confirmUpload = true
                     } label: {
                         Label(uploading ? "上传中…" : "上传安装", systemImage: "icloud.and.arrow.up.fill")
-                    }.disabled(meta == nil || uploading)
+                    }.disabled(meta == nil || uploading || checking || ranking.isEmpty)
                     .alert("上传整个 IPA 到外部服务器？", isPresented: $confirmUpload) {
                         Button("取消", role: .cancel) {}
                         Button("确认上传") { uploadAndInstall() }
                     } message: {
-                        Text("music.xn--1lqq7iexp1vp.com 将收到完整 IPA 和内嵌描述文件，可能包含设备信息。请仅在信任该服务器时继续。")
+                        Text("完整 IPA 和内嵌描述文件可能含设备信息。失败时会依次尝试以下节点，请确认全部可信。\n" + ordered.joined(separator: "\n"))
                     }
                     if uploading {
                         ProgressView(value: uploadProgress)
@@ -401,7 +422,7 @@ struct InstallView: View {
                             Label("上传包安装（直接）", systemImage: "arrow.down.app.fill")
                         }
                         Button {
-                            if let page = InstallServer.jumpPage(manifest: uploadedManifest) {
+                            if let page = InstallServer.jumpPage(manifest: uploadedManifest, node: uploadedNode) {
                                 safariPage = InstallLinkItem(url: page)
                             }
                         } label: {
@@ -414,12 +435,20 @@ struct InstallView: View {
                 } footer: {
                     Text("可选的远程托管方式。无法核实服务器上的文件保留期限。")
                 }
+                }
+            }
+            .task { await measure() }
+            .onChange(of: remote) { _, value in
+                if value { server.stop() } else { startServer() }
+            }
+            .onChange(of: server.status) { _, value in
+                Diagnostics.shared.log(String(value.prefix(7)))
             }
             .navigationTitle("安装")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { endBackgroundTask(); server.stop(); dismiss() }
+                    Button("完成") { endBackgroundTask(); server.stop(); dismiss() }.disabled(uploading)
                 }
             }
             .interactiveDismissDisabled()
@@ -429,9 +458,11 @@ struct InstallView: View {
                     let parsed = try readIPAMeta(url)
                     meta = parsed
                     server.httpsBase = httpsBase
-                    server.start(ipa: url, meta: parsed)
+                    if let warning = parsed.warning { Diagnostics.shared.log(warning) }
+                    if !remote { server.start(ipa: url, meta: parsed) }
                 } catch {
                     errorText = error.localizedDescription
+                    Diagnostics.shared.log("读取 IPA 失败，请检查文件是否完整")
                 }
             }
             .onChange(of: httpsBase) { _, value in
@@ -446,47 +477,73 @@ struct InstallView: View {
         }
     }
 
+    private var ordered: [String] {
+        guard ranking.contains(server.node) else { return ranking }
+        return [server.node] + ranking.filter { $0 != server.node }
+    }
+
+    @MainActor private func measure() async {
+        checking = true
+        defer { checking = false }
+        probeStatus = "测速中…"
+        let results = await InstallNodes.probe(InstallNodes.parse(raw))
+        guard !Task.isCancelled else { return }
+        ranking = results.filter { $0.1 >= 0 }.map { $0.0 }
+        if let first = ranking.first { server.node = first }
+        probeStatus = results.map { $0.0 + ($0.1 < 0 ? " 不可用" : " \($0.1) ms") }.joined(separator: "\n")
+        if ranking.isEmpty {
+            probeStatus += "\n请检查网络和设置中的 HTTPS 节点。"
+            Diagnostics.shared.log("节点清单检测失败，请检查网络、TLS 和 /plist/ 接口")
+        }
+    }
+
     private func uploadAndInstall() {
         guard let meta else { return }
         uploading = true
-        uploadProgress = 0
+        uploadedManifest = ""
         uploadError = ""
-        var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: "-._~")
-        func enc(_ v: String) -> String { v.addingPercentEncoding(withAllowedCharacters: allowed) ?? v }
-        let query = "bundleid=\(enc(meta.identifier))&name=\(enc(meta.title))&version=\(enc(meta.version))"
-        guard let endpoint = URL(string: "https://music.xn--1lqq7iexp1vp.com/plist/upload?" + query)
-        else { uploading = false; return }
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        let delegate = UploadDelegate { progress in
-            DispatchQueue.main.async { uploadProgress = progress }
-        }
-        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
-        session.uploadTask(with: request, fromFile: url) { data, response, error in
-            DispatchQueue.main.async {
-                uploading = false
-                if let error {
-                    uploadError = "上传失败：" + error.localizedDescription
-                    return
+        let nodes = ordered
+        Task { @MainActor in
+            defer { uploading = false }
+            for node in nodes {
+                uploadProgress = 0
+                var parts = URLComponents(string: node + "/plist/upload")
+                parts?.queryItems = [URLQueryItem(name: "bundleid", value: meta.identifier),
+                                     URLQueryItem(name: "name", value: meta.title),
+                                     URLQueryItem(name: "version", value: meta.version)]
+                guard let endpoint = parts?.url else { continue }
+                var request = URLRequest(url: endpoint)
+                request.httpMethod = "POST"
+                request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+                let delegate = UploadDelegate { progress in
+                    DispatchQueue.main.async { uploadProgress = progress }
                 }
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), let data,
-                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let manifest = obj["manifest"] as? String,
-                      let address = URL(string: manifest), address.scheme == "https",
-                      address.host != nil else {
-                    uploadError = "上传失败，服务器没返回安装清单"
+                let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+                defer { session.finishTasksAndInvalidate() }
+                do {
+                    let (data, response) = try await session.upload(for: request, fromFile: url)
+                    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    guard (200..<300).contains(code),
+                          let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let manifest = obj["manifest"] as? String,
+                          manifest.hasPrefix(node + "/"), InstallPolicy.link(manifest) != nil else {
+                        Diagnostics.shared.log(node + " 上传 HTTP \(code)，请检查大小限制和返回清单地址")
+                        continue
+                    }
+                    uploadedNode = node
+                    server.node = node
+                    uploadedManifest = manifest
+                    Diagnostics.shared.log(node + " 上传完成，等待系统确认")
+                    if let page = InstallServer.jumpPage(manifest: manifest, node: node) {
+                        safariPage = InstallLinkItem(url: page)
+                    }
                     return
-                }
-                uploadedManifest = manifest
-                // 上传完默认走 Safari 跳转页，装不了再点上面的直接安装
-                if let page = InstallServer.jumpPage(manifest: manifest) {
-                    safariPage = InstallLinkItem(url: page)
+                } catch {
+                    Diagnostics.shared.log(node + " 上传异常，错误码 \((error as NSError).code)")
                 }
             }
-        }.resume()
-        session.finishTasksAndInvalidate()
+            uploadError = "所有上传节点均失败，请查看设置中的安装诊断。"
+        }
     }
 
     @State private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -506,9 +563,11 @@ struct InstallView: View {
     private func openDirect(_ link: URL) {
         keepAlive()
         installError = ""
+        Diagnostics.shared.log("请求 iOS 打开安装链接，最终结果请查看桌面")
         UIApplication.shared.open(link, options: [:]) { ok in
             if !ok {
                 DispatchQueue.main.async {
+                    Diagnostics.shared.log("系统拒绝打开链接，请尝试 Safari")
                     installError = "直接安装被系统拦了，试试 Safari 安装"
                 }
             }
@@ -543,6 +602,10 @@ struct SafariView: UIViewControllerRepresentable {
 }
 
 final class UploadDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
     let onProgress: (Double) -> Void
     init(onProgress: @escaping (Double) -> Void) { self.onProgress = onProgress }
     func urlSession(_ session: URLSession, task: URLSessionTask,

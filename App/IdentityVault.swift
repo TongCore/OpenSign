@@ -2,14 +2,35 @@ import Foundation
 import CryptoKit
 import Security
 
-/// One device-local default. Keep large provisioning profiles outside Keychain.
+/// Device-local identities. Keep large provisioning profiles outside Keychain.
 struct IdentityVault: Codable {
     let p12: Data
     let profile: Data
     let password: String
 
     static let file = Project.base.deletingLastPathComponent().appendingPathComponent("DefaultIdentity.sealed")
-    static var exists: Bool { Job.fm.fileExists(atPath: file.path) }
+    let label: String?
+    static var preferred: String? {
+        get { UserDefaults.standard.string(forKey: "preferredIdentity") ?? (Job.fm.fileExists(atPath: file.path) ? "legacy" : nil) }
+        set { UserDefaults.standard.set(newValue, forKey: "preferredIdentity") }
+    }
+    static func location(_ id: String) throws -> URL {
+        if id == "legacy" { return file }
+        guard UUID(uuidString: id) != nil else { throw Failure("身份编号无效") }
+        return file.deletingLastPathComponent().appendingPathComponent(id + ".sealed")
+    }
+    static var ids: [String] {
+        let names = (try? Job.fm.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)) ?? []
+        return names.compactMap { name -> String? in
+            if name == file.lastPathComponent { return "legacy" }
+            guard name.hasSuffix(".sealed") else { return nil }
+            return UUID(uuidString: String(name.dropLast(7)))?.uuidString
+        }.sorted()
+    }
+    static func title(_ id: String) -> String {
+        let name = (try? read(id).label) ?? (id == "legacy" ? "旧版身份" : "无法读取")
+        return name + " · " + id.prefix(6)
+    }
     private static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "OpenSign.IdentityVault.v1",
@@ -37,23 +58,31 @@ struct IdentityVault: Codable {
         return key
     }
 
-    static func save(_ job: Job, password: String) throws {
-        let identity = try IdentityVault(p12: Data(contentsOf: job.key), profile: Data(contentsOf: job.profile), password: password)
+    static func save(_ job: Job, password: String) throws -> String {
+        let identity = try IdentityVault(p12: Data(contentsOf: job.key), profile: Data(contentsOf: job.profile), password: password, label: job.detail.replacingOccurrences(of: "\n", with: " · "))
         let bytes = try JSONEncoder().encode(identity)
         guard let sealed = try AES.GCM.seal(bytes, using: key(create: true)).combined else {
             throw Failure("无法加密签名身份")
         }
-        var destination = file
+        let id = UUID().uuidString
+        var destination = try location(id)
         try sealed.write(to: destination, options: [.atomic, .completeFileProtection])
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
-        try destination.setResourceValues(values)
+        do { try destination.setResourceValues(values) }
+        catch { try? Job.fm.removeItem(at: destination); throw error }
+        preferred = id
+        return id
     }
 
-    static func restore(into job: inout Job) throws -> String {
-        let box = try AES.GCM.SealedBox(combined: Data(contentsOf: file))
+    static func read(_ id: String) throws -> IdentityVault {
+        let box = try AES.GCM.SealedBox(combined: Data(contentsOf: location(id)))
         let data = try AES.GCM.open(box, using: key(create: false))
-        let saved = try JSONDecoder().decode(IdentityVault.self, from: data)
+        return try JSONDecoder().decode(IdentityVault.self, from: data)
+    }
+
+    static func restore(_ id: String, into job: inout Job) throws -> String {
+        let saved = try read(id)
         let temp = job.folder.appendingPathComponent(UUID().uuidString)
         defer { try? Job.fm.removeItem(at: temp) }
         do {
@@ -72,9 +101,9 @@ struct IdentityVault: Codable {
         }
     }
 
-    static func forget() throws {
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure("请解锁设备后再删除") }
-        if exists { try Job.fm.removeItem(at: file) }
+    static func forget(_ id: String) throws {
+        let wasDefault = preferred == id
+        try Job.fm.removeItem(at: location(id))
+        if wasDefault { preferred = ids.first }
     }
 }

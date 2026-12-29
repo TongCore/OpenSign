@@ -8,6 +8,7 @@ struct Project: Codable, Identifiable {
     let version: String
     var output: String
     var compress: Bool
+    var identityID: String?
     var folder: URL { Self.base.appendingPathComponent(id.uuidString) }
     var source: URL { folder.appendingPathComponent("Original.ipa") }
 
