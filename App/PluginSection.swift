@@ -5,6 +5,7 @@ struct PluginSection: View {
     let store: PluginStore
     @Binding var busy: Bool
     @State private var files: [URL] = []
+    @State private var browsing = false
     @State private var picking = false
     @State private var removing: URL?
     @State private var notice = ""
@@ -17,15 +18,7 @@ struct PluginSection: View {
     @MainActor private func add(_ urls: [URL]) async {
         busy = true
         defer { busy = false }
-        let target = store
-        let failures = await Task.detached(priority: .userInitiated) {
-            urls.compactMap { url -> String? in
-                let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
-                do { try target.add(url); return nil }
-                catch { return url.lastPathComponent + " · " + error.localizedDescription }
-            }
-        }.value
+        let failures = await store.importCopies(urls)
         refresh()
         if !failures.isEmpty { notice = failures.joined(separator: "\n") }
     }
@@ -35,7 +28,10 @@ struct PluginSection: View {
             HStack {
                 Text("项目插件 · " + String(files.count)).font(.headline)
                 Spacer()
-                Button { picking = true } label: {
+                Menu {
+                    Button("从插件库选择", systemImage: "puzzlepiece") { browsing = true }
+                    Button("从文件添加", systemImage: "folder") { picking = true }
+                } label: {
                     Label("添加插件", systemImage: "plus")
                 }.buttonStyle(.borderless)
             }
@@ -60,6 +56,11 @@ struct PluginSection: View {
             Text("仅在本项目保存副本，不加载插件，也不会写入导出的 IPA。")
         }
         .onAppear { refresh() }
+        .sheet(isPresented: $browsing, onDismiss: { refresh() }) {
+            NavigationStack {
+                PluginLibrary(destination: store)
+            }
+        }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): Task { await add(urls) }

@@ -57,6 +57,9 @@ struct FileShelf: View {
     }
     var body: some View {
         List {
+            if folder == Job.library.appendingPathComponent("Files", isDirectory: true) {
+                NavigationLink { PluginLibrary() } label: { Label("插件库", systemImage: "puzzlepiece.fill") }
+            }
             Section {
                 ForEach(files.filter { search.isEmpty || $0.lastPathComponent.localizedCaseInsensitiveContains(search) },id: \.self) { url in
                     Group {

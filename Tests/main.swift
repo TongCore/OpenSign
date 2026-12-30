@@ -55,3 +55,23 @@ func testPluginFiles() throws {
     precondition(remaining.isEmpty && fm.fileExists(atPath: file.path))
 }
 try testPluginFiles()
+
+func testSharedCopies() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let library = PluginStore(project: root)
+    let project = PluginStore(project: root.appendingPathComponent("Project"))
+    try fm.createDirectory(at: project.project, withIntermediateDirectories: true)
+    let file = root.appendingPathComponent("test.DYLIB")
+    try Data([42]).write(to: file)
+    try library.add(file)
+    let saved = try library.files()[0]
+    try project.add(saved)
+    try library.remove(saved)
+    let copy = try project.files()[0]
+    let data = try Data(contentsOf: copy)
+    precondition(data == Data([42]))
+    do { try library.remove(copy); fatalError("cross-store removal") } catch PluginStore.Problem.invalid {}
+}
+try testSharedCopies()
