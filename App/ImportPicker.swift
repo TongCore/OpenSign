@@ -43,28 +43,13 @@ struct ImportPicker: UIViewControllerRepresentable {
     }
 }
 
-/// Run the import after dismissal so error alerts have a presenter.
-private struct PluginPicker: ViewModifier {
-    @Binding var presented: Bool
-    let receive: ([URL]) -> Void
-    @State private var pending: [URL] = []
-
-    func body(content: Content) -> some View {
-        content.sheet(isPresented: $presented, onDismiss: {
-            let urls = pending
-            pending = []
-            if !urls.isEmpty { receive(urls) }
-        }) {
-            ImportPicker(multiple: true) { urls in
-                pending = urls
-                presented = false
-            }
-        }
-    }
-}
-
 extension View {
     func pluginPicker(_ presented: Binding<Bool>, receive: @escaping ([URL]) -> Void) -> some View {
-        modifier(PluginPicker(presented: presented, receive: receive))
+        sheet(isPresented: presented) {
+            ImportPicker(multiple: true) { urls in
+                presented.wrappedValue = false
+                if !urls.isEmpty { receive(urls) }
+            }
+        }
     }
 }

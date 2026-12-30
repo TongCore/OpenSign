@@ -7,9 +7,11 @@ struct PluginStore {
     private let fm = FileManager.default
 
     enum Problem: LocalizedError {
-        case invalid, duplicate, missing
+        case invalid, duplicate, missing, empty, incomplete
         var errorDescription: String? {
             switch self {
+            case .empty: return "文件为空，请先在系统「文件」中下载完整文件。"
+            case .incomplete: return "文件读取不完整，请下载到「我的 iPhone」后重试。"
             case .invalid: return "请选择非空的 .dylib 文件"
             case .duplicate: return "目标位置已有同名插件，请先移除或重命名文件"
             case .missing: return "项目已不存在"
@@ -28,8 +30,8 @@ struct PluginStore {
         let name = source.lastPathComponent
         guard source.isFileURL, source.pathExtension.lowercased() == "dylib", !name.hasPrefix("."),
               !name.contains("/"), !name.contains("\\") else { throw Problem.invalid }
-        let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? 0) > 0 else { throw Problem.invalid }
+        let attributes = try fm.attributesOfItem(atPath: source.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular else { throw Problem.invalid }
         guard fm.fileExists(atPath: project.path) else { throw Problem.missing }
         if !fm.fileExists(atPath: folder.path) {
             try fm.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -38,7 +40,28 @@ struct PluginStore {
         guard !fm.fileExists(atPath: destination.path) else { throw Problem.duplicate }
         let temp = folder.appendingPathComponent("." + UUID().uuidString)
         defer { try? fm.removeItem(at: temp) }
-        try fm.copyItem(at: source, to: temp)
+        // Stream bytes into a fresh file, without inheriting provider flags or executable permissions.
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        guard fm.createFile(atPath: temp.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let output = try FileHandle(forWritingTo: temp)
+        var count: UInt64 = 0
+        do {
+            while let bytes = try input.read(upToCount: 512 * 1024), !bytes.isEmpty {
+                try output.write(contentsOf: bytes)
+                count += UInt64(bytes.count)
+            }
+            try output.close()
+        } catch {
+            try? output.close()
+            throw error
+        }
+        guard count > 0 else { throw Problem.empty }
+        if let size = attributes[.size] as? NSNumber, size.uint64Value > 0, size.uint64Value != count {
+            throw Problem.incomplete
+        }
         try fm.moveItem(at: temp, to: destination)
     }
 

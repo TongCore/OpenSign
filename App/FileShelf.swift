@@ -15,6 +15,8 @@ extension URL {
 
 struct FileShelf: View {
     let folder: URL
+    @State private var pluginResult = ""
+    @State private var savingPlugin = false
     @State private var files = [URL]()
     @State private var search = ""
     @State private var name = ""
@@ -57,6 +59,8 @@ struct FileShelf: View {
     }
     var body: some View {
         List {
+            if savingPlugin { ProgressView("正在保存到插件库…") }
+            if !pluginResult.isEmpty { Text(pluginResult).font(.footnote) }
             if folder == Job.library.appendingPathComponent("Files", isDirectory: true) {
                 NavigationLink { PluginLibrary() } label: { Label("插件库", systemImage: "puzzlepiece.fill") }
             }
@@ -71,6 +75,19 @@ struct FileShelf: View {
                             ShareLink(item:url) {
                                 Label(url.lastPathComponent + " · " + url.sizeLabel,systemImage:"doc")
                             }
+                        }
+                    }.contextMenu {
+                        if !url.hasDirectoryPath && url.pathExtension.lowercased() == "dylib" {
+                            Button("保存到插件库", systemImage: "puzzlepiece.fill") {
+                                savingPlugin = true
+                                pluginResult = ""
+                                Task {
+                                    let failures = await PluginStore.library.importCopies([url])
+                                    savingPlugin = false
+                                    if let first = failures.first { errorText = first }
+                                    else { pluginResult = "已保存到插件库 · " + url.lastPathComponent }
+                                }
+                            }.disabled(savingPlugin)
                         }
                     }.swipeActions { Button("删除",role:.destructive) { target = url } }
                 }

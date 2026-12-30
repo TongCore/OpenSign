@@ -17,6 +17,7 @@ struct PluginSection: View {
     }
 
     @MainActor private func add(_ urls: [URL]) async {
+        notice = ""
         busy = true
         defer { busy = false }
         let failures = await store.importCopies(urls)
@@ -37,6 +38,9 @@ struct PluginSection: View {
                 } label: {
                     Label("添加插件", systemImage: "plus")
                 }.buttonStyle(.borderless)
+            }
+            if !notice.isEmpty {
+                Label(notice, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
             }
             if !feedback.isEmpty { Label(feedback, systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary) }
             if files.isEmpty {
@@ -75,8 +79,5 @@ struct PluginSection: View {
                 catch { notice = error.localizedDescription }
             }
         } message: { file in Text(file.lastPathComponent + " 的原文件会保留。") }
-        .alert("插件文件处理失败", isPresented: Binding(get: { !notice.isEmpty }, set: { if !$0 { notice = "" } })) {
-            Button("知道了", role: .cancel) {}
-        } message: { Text(notice) }
     }
 }

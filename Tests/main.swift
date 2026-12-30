@@ -102,3 +102,26 @@ let iconFiles = ["icon.png", "Logo60@2x.png", "Logo60@3x.png", "Nested/Logo60.pn
 precondition(IconPolicy.candidates(info: iconInfo, files: iconFiles) == ["Logo60@3x.png", "Logo60@2x.png", "icon.png"])
 precondition(IconPolicy.candidates(info: [:], files: ["Assets.car"]).isEmpty)
 precondition(IconPolicy.candidates(info: ["CFBundleIconFile": "Old.png"], files: ["Old.png"]) == ["Old.png"])
+
+func testStreamingPluginImport() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let store = PluginStore(project: root)
+    let file = root.appendingPathComponent("multi.dylib")
+    try Data().write(to: file)
+    do { try store.add(file); fatalError("empty file") } catch PluginStore.Problem.empty {}
+    let empty = try store.files()
+    precondition(empty.isEmpty)
+    let bytes = Data(repeating: 21, count: 1_050_007)
+    try bytes.write(to: file)
+    let link = root.appendingPathComponent("link.dylib")
+    try fm.createSymbolicLink(at: link, withDestinationURL: file)
+    do { try store.add(link); fatalError("symlink") } catch PluginStore.Problem.invalid {}
+    try store.add(file)
+    let saved = try store.files()
+    let copy = try Data(contentsOf: saved[0])
+    precondition(saved.count == 1 && copy == bytes)
+}
+try testStreamingPluginImport()

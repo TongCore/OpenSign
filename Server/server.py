@@ -87,7 +87,7 @@ def upload():
     # total stored bytes so repeated uploads cannot fill the disk.
     limit = min(app.config["MAX_CONTENT_LENGTH"], quota - stored)
     if limit < 4:
-        abort(507)
+        return jsonify(error="Storage quota exceeded"), 507
     token = secrets.token_hex(24)
     base = origin + "/plist/" + token + "/"
     xml = manifest(base + "app.ipa")

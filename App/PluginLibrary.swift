@@ -18,7 +18,11 @@ extension PluginStore {
                 let access = url.startAccessingSecurityScopedResource()
                 defer { if access { url.stopAccessingSecurityScopedResource() } }
                 do { try self.add(url); return nil }
-                catch { return url.lastPathComponent + " · " + error.localizedDescription }
+                catch {
+                    let reason = error.localizedDescription
+                    let detail = error is PluginStore.Problem ? "" : "（错误码 \((error as NSError).code)）。请先下载到「我的 iPhone」后重试。"
+                    return url.lastPathComponent + " · " + reason + detail
+                }
             }
         }.value
     }
@@ -52,6 +56,7 @@ struct PluginLibrary: View {
     }
 
     private func copy(_ urls: [URL], to target: PluginStore, closing: Bool) {
+        errorText = ""
         let previous = Set(files)
         feedback = ""
         working = true
@@ -108,6 +113,9 @@ struct PluginLibrary: View {
                 }
             }
             Section {
+                if !errorText.isEmpty {
+                    Label(errorText, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
+                }
                 if !feedback.isEmpty { Label(feedback, systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary) }
                 Button("导入 .dylib 文件", systemImage: "square.and.arrow.down") { picking = true }
             } footer: {
@@ -159,8 +167,5 @@ struct PluginLibrary: View {
                 catch { errorText = error.localizedDescription }
             }
         } message: { file in Text(file.lastPathComponent + " 的项目副本会保留。") }
-        .alert("处理失败", isPresented: Binding(get: { !errorText.isEmpty }, set: { if !$0 { errorText = "" } })) {
-            Button("知道了", role: .cancel) {}
-        } message: { Text(errorText) }
     }
 }
