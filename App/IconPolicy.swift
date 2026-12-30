@@ -23,7 +23,15 @@ enum IconPolicy {
             if stem.contains("@2x") { value += 4 }
             return value
         }
-        return files.map { ($0, score($0)) }.filter { $0.1 > 0 }
-            .sorted { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 }.map { $0.0 }
+        var ranked: [(file: String, priority: Int)] = []
+        for file in files {
+            let priority = score(file)
+            if priority > 0 { ranked.append((file, priority)) }
+        }
+        ranked.sort { lhs, rhs in
+            if lhs.priority == rhs.priority { return lhs.file < rhs.file }
+            return lhs.priority > rhs.priority
+        }
+        return ranked.map { $0.file }
     }
 }
