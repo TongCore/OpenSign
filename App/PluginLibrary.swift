@@ -19,6 +19,7 @@ extension PluginStore {
 }
 
 struct PluginLibrary: View {
+    @AppStorage("enableChecksum") private var checksumEnabled = false
     var destination: PluginStore? = nil
     @State private var files: [URL] = []
     @State private var attached = Set<String>()
@@ -77,17 +78,31 @@ struct PluginLibrary: View {
 
     var body: some View {
         List {
+            if destination == nil {
+                Section {
+                    Toggle(isOn: $checksumEnabled) {
+                        Label("SHA-256 文件校验", systemImage: "checkmark.shield")
+                    }
+                } header: { Text("内置插件") } footer: {
+                    Text("启用后，点下方文件的校验按钮或在已签名 IPA 详情中运行。全程离线。")
+                }
+            }
             Section {
                 Button("导入 .dylib 文件", systemImage: "square.and.arrow.down") { picking = true }
             } footer: {
                 Text("跨项目保存文件。添加到项目会复制一份，删除库中的文件不影响项目副本。不会加载或注入动态库。")
             }
-            Section("插件 · " + String(matches.count)) {
+            Section("动态库文件 · " + String(matches.count)) {
                 if matches.isEmpty {
                     ContentUnavailableView(query.isEmpty ? "还没有插件" : "没有匹配的插件", systemImage: "puzzlepiece")
                 }
                 ForEach(matches, id: \.self) { file in
-                    if destination == nil { row(file) }
+                    if destination == nil {
+                        VStack(alignment: .leading) {
+                            row(file)
+                            ChecksumTool(file: file).font(.footnote).buttonStyle(.borderless)
+                        }
+                    }
                     else {
                         Button {
                             if !selection.insert(file).inserted { selection.remove(file) }

@@ -29,6 +29,7 @@ jobs:
     runs-on: ${{ inputs.mac || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v6
+      - run: swiftc Plugins/ChecksumKit/Checksum.swift Tests/ChecksumTests.swift -o /tmp/checksum-tests && /tmp/checksum-tests
       - name: Generate project with XcodeGen 2.49.1
         run: |
           curl --fail --location --retry 3 --max-time 90 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
@@ -43,6 +44,7 @@ jobs:
           unzip -tq OpenSign-unsigned.ipa
           test -s Payload/OpenSign.app/Assets.car
           test -x Payload/OpenSign.app/OpenSign
+          test -x Payload/OpenSign.app/Frameworks/ChecksumKit.framework/ChecksumKit
           plutil -lint Payload/OpenSign.app/Info.plist
       - uses: actions/upload-artifact@v6
         with:

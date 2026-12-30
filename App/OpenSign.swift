@@ -593,7 +593,7 @@ struct Studio: View {
                 }
                 NavigationLink("安装记录") { InstallHistory() }
             }
-            Section("OpenSign · 0.6.2") {
+            Section("OpenSign · 0.6.3") {
                 Text("本地签名不保证可安装。请确认设备已获授权，且应用所需能力与描述文件一致。")
                 Text("临时文件在退出项目、签名成功或下次冷启动时清理。导出的 IPA 会保留至手动删除。")
             }
@@ -698,8 +698,9 @@ struct Studio: View {
                     } label: {
                         Label("安装到本机", systemImage: "arrow.down.app.fill")
                     }.buttonStyle(.borderedProminent)
+                    ChecksumTool(file: url)
                     ShareLink(item: url) { Label("导出 IPA", systemImage: "square.and.arrow.up") }.buttonStyle(.bordered)
-                }.padding().presentationDetents([.medium])
+                }.padding().presentationDetents([.medium, .large])
             }
         }
         .alert("上传完整 IPA？", isPresented: Binding(get: { uploadTarget != nil }, set: { if !$0 { uploadTarget = nil } }), presenting: uploadTarget) { file in
