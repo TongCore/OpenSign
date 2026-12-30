@@ -38,6 +38,8 @@ struct Studio: View {
     @State private var forgetDefault = false
     @State private var restored = false
     @AppStorage("offerInstall") private var offerInstall = true
+    @State private var installing = false
+    @AppStorage("installNodes") private var nodeList = ""
     @State private var installTarget: URL?
     @Environment(\.colorScheme) var scheme
     let titles = ["项目","应用","文件","设置"]
@@ -124,6 +126,18 @@ struct Studio: View {
         }.disabled(done)
     }
 
+    @MainActor private func install(_ file: URL) async {
+        guard !installing else { return }
+        installing = true
+        defer { installing = false }
+        do {
+            try await QuickInstall().request(file, nodes: InstallNodes.parse(nodeList))
+        } catch {
+            Diagnostics.shared.log(error.localizedDescription)
+            message = "IPA 已保留在应用页。" + error.localizedDescription
+        }
+    }
+
     @MainActor func process(_ url: URL?, allowIDMismatch: Bool = false) async {
         busy = true
         let input = job, type = kind, secret = password
@@ -162,7 +176,7 @@ struct Studio: View {
                 showing = false
                 clear()
                 page = 1
-                if canPresent && offerInstall { installTarget = result }
+                if canPresent && offerInstall { await install(result) }
             }
         } catch { message = error.localizedDescription }
     }
@@ -250,6 +264,7 @@ struct Studio: View {
                             if !restored { Toggle("签名成功后另存为默认身份", isOn: $rememberIdentity) }
                         }
                     } header: { Text("签名身份") } footer: {
+                        if offerInstall { Text("安装节点会收到名称、标识、版本和本机回环地址。IPA 留在本机。") }
                         Text("选择立即保存或开启记住身份，会将 P12、密码和描述文件加密保存在本机。打开项目时自动载入，可在设置中删除。")
                     }
             if !job.detail.isEmpty {
@@ -297,7 +312,7 @@ struct Studio: View {
                     if job.matchesProfile { Task { await process(nil) } }
                     else { confirmMismatch = true }
                 } label: {
-                    Label(job.validIdentifier && !job.target.isEmpty && !job.matchesProfile ? "强制签名" : (offerInstall ? "签名并前往安装" : "签名并保存"),
+                    Label(job.validIdentifier && !job.target.isEmpty && !job.matchesProfile ? "强制签名" : (offerInstall ? "签名并安装" : "签名并保存"),
                           systemImage: "signature").frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent)
                  .disabled(!job.hasKey || !job.validIdentifier || job.target.isEmpty || job.name.isEmpty || job.output.isEmpty || busy)
@@ -329,7 +344,8 @@ struct Studio: View {
             Button("项目详情", systemImage: "slider.horizontal.3") { open(project) }
             ShareLink(item: project.source) { Label("分享原始 IPA", systemImage: "square.and.arrow.up") }
         } else {
-            Button("安装到本机", systemImage: "arrow.down.app") { installTarget = url }
+            Button("安装到本机", systemImage: "arrow.down.app") { Task { await install(url) } }
+            Button("高级安装", systemImage: "slider.horizontal.3") { installTarget = url }
             Button("新建项目并重签", systemImage: "signature") {
                 kind = "ipa"
                 Task { await process(url) }
@@ -426,7 +442,8 @@ struct Studio: View {
                 LabeledContent("已签名应用", value: String(files.count))
             }
             Section("签名与安装") {
-                Toggle("签名后打开安装页", isOn: $offerInstall)
+                Toggle("签名后直接请求安装", isOn: $offerInstall)
+                Text("直接安装仅向安装节点发送应用名称、标识、版本及回环地址。IPA 留在本机。长按已签名应用可选择高级安装。").font(.footnote)
                 NavigationLink("安装节点与诊断") { NodeSettings() }
             }
             Section("本机签名身份") {
@@ -450,7 +467,7 @@ struct Studio: View {
                     } catch { message = error.localizedDescription }
                 }
             }
-                    Section("OpenSign · 0.5.0") {
+                    Section("OpenSign · 0.5.1") {
                         Text("本地签名不保证可安装。请确认设备已获授权，且应用所需能力与描述文件一致。")
                         Text("临时文件在退出项目、签名成功或下次冷启动时清理。导出的 IPA 会保留至手动删除。")
                     }
@@ -529,7 +546,7 @@ struct Studio: View {
                     Section("使用指南") {
                         Text("1. 在项目页点 + 导入自己有权使用的 IPA。原包会保留在本机。")
                         Text("2. 在详情中编辑名称和标识，再选择 P12 与描述文件。")
-                        Text("3. 在安装页点「安装到本机（直接）」，按系统提示确认。未弹窗可试 Safari。已有 IPA 可从应用页重新打开安装页。")
+                        Text("3. 点「签名并安装」，按系统提示确认。若没有弹窗，长按已签名应用进入高级安装，尝试 Safari。")
                     }
                     Link("OpenSign 开源仓库",destination: URL(string:"https://github.com/TongCore/OpenSign")!)
                 }.navigationTitle("发现").toolbar { Button("完成") { discover = false } }
@@ -542,7 +559,13 @@ struct Studio: View {
                     Text(url.lastPathComponent).font(.headline)
                     Text(url.sizeLabel)
                     Text("本地签名输出 · 未验证安装状态").font(.footnote)
-                    Button { info = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { installTarget = url } } label: {
+                    Button {
+                        info = nil
+                        Task {
+                            try? await Task.sleep(nanoseconds: 400_000_000)
+                            await install(url)
+                        }
+                    } label: {
                         Label("安装到本机",systemImage:"arrow.down.app.fill")
                     }.buttonStyle(.borderedProminent)
                     ShareLink(item:url) { Label("导出 IPA",systemImage:"square.and.arrow.up") }.buttonStyle(.bordered)
@@ -562,8 +585,8 @@ struct Studio: View {
                 refresh()
             }
         }
-        .disabled(busy)
-        .overlay { if busy { ProgressView("正在处理，请保持前台").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18)) } }
+        .disabled(busy || installing)
+        .overlay { if busy || installing { ProgressView(installing ? "正在请求系统安装…" : "正在处理，请保持前台").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18)) } }
         .sheet(isPresented: $picking) {
             ImportPicker { url in
                 picking = false

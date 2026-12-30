@@ -483,22 +483,7 @@ struct InstallView: View {
         Task { @MainActor in
             defer { preparing = false }
             if !httpsBase.trimmingCharacters(in: .whitespaces).hasPrefix("https://") {
-                var ready = false
-                for node in ordered {
-                    server.node = node
-                    guard let url = URL(string: server.manifestURL) else { continue }
-                    let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-                    if let (data, response) = try? await URLSession.shared.data(for: request),
-                       (response as? HTTPURLResponse)?.statusCode == 200,
-                       let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
-                       let items = plist["items"] as? [[String: Any]],
-                       let assets = items.first?["assets"] as? [[String: Any]],
-                       assets.first?["url"] as? String == server.baseURL + "/app.ipa" {
-                        ready = true
-                        break
-                    }
-                    Diagnostics.shared.log(node + " 清单请求失败或 IPA 地址不符")
-                }
+                let ready = await server.selectManifest(from: ordered)
                 guard ready else {
                     installError = "无法取得有效清单，请重新测速或更换节点"
                     return
@@ -649,5 +634,76 @@ final class UploadDelegate: NSObject, URLSessionTaskDelegate {
                     totalBytesExpectedToSend: Int64) {
         guard totalBytesExpectedToSend > 0 else { return }
         onProgress(Double(totalBytesSent) / Double(totalBytesExpectedToSend))
+    }
+}
+
+
+extension InstallServer {
+    @MainActor func selectManifest(from nodes: [String]) async -> Bool {
+        for node in nodes {
+            self.node = node
+            guard let url = URL(string: self.manifestURL) else { continue }
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+            if let (data, response) = try? await URLSession.shared.data(for: request),
+               (response as? HTTPURLResponse)?.statusCode == 200,
+               let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+               let items = plist["items"] as? [[String: Any]],
+               let assets = items.first?["assets"] as? [[String: Any]],
+               assets.first?["url"] as? String == self.baseURL + "/app.ipa" {
+                return true
+            }
+            Diagnostics.shared.log(node + " 清单请求失败或 IPA 地址不符")
+        }
+        return false
+    }
+}
+
+/// Each request owns a separate loopback listener until iOS has had time to fetch the IPA.
+@MainActor
+final class QuickInstall {
+    private let server = InstallServer()
+    private var background: UIBackgroundTaskIdentifier = .invalid
+
+    private func finish() {
+        server.stop()
+        if background != .invalid {
+            UIApplication.shared.endBackgroundTask(background)
+            background = .invalid
+        }
+    }
+
+    func request(_ file: URL, nodes: [String]) async throws {
+        var handedOff = false
+        defer { if !handedOff { finish() } }
+        guard !nodes.isEmpty else { throw Failure("请在设置中检查安装节点地址。") }
+        let meta = try readIPAMeta(file)
+        if let warning = meta.warning { Diagnostics.shared.log(warning) }
+        server.start(ipa: file, meta: meta)
+        for _ in 0..<100 {
+            if server.running || server.status.hasPrefix("服务启动失败") { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard server.running else { throw Failure("本地安装服务启动失败，请重试。") }
+        var ranked = nodes
+        if nodes.count > 1 {
+            let measured = await InstallNodes.probe(nodes)
+            ranked = measured.filter { $0.1 >= 0 }.map { $0.0 }
+        }
+        guard await server.selectManifest(from: ranked), server.running,
+              let link = server.installLink else {
+            throw Failure("无法获取安装清单，请检查网络或安装节点。")
+        }
+        background = UIApplication.shared.beginBackgroundTask { [weak self] in
+            self?.finish()
+        }
+        guard await UIApplication.shared.open(link, options: [:]) else {
+            throw Failure("系统未打开安装链接，可长按应用选择高级安装并尝试 Safari。")
+        }
+        handedOff = true
+        Diagnostics.shared.log("已向系统请求安装，请在桌面查看结果")
+        Task { [self] in
+            try? await Task.sleep(nanoseconds: 300_000_000_000)
+            finish()
+        }
     }
 }
