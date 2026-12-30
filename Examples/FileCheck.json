@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "name": "文件交付检查",
+  "steps": ["name", "type", "size", "sha256"]
+}

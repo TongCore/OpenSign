@@ -104,6 +104,7 @@ struct PluginLibrary: View {
     var body: some View {
         List {
             if destination == nil {
+                NavigationLink { RecipeManager() } label: { Label("本地插件 · 导入与运行", systemImage: "play.circle.fill") }
                 Section {
                     Toggle(isOn: $checksumEnabled) {
                         Label("SHA-256 文件校验", systemImage: "checkmark.shield")
@@ -130,6 +131,7 @@ struct PluginLibrary: View {
                         VStack(alignment: .leading) {
                             row(file)
                             ChecksumTool(file: file).font(.footnote).buttonStyle(.borderless)
+                            RecipeLauncher(file: file).font(.footnote).buttonStyle(.borderless)
                         }
                     }
                     else {
