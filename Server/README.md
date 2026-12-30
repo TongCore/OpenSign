@@ -29,7 +29,7 @@ location /plist/ {
 }
 ```
 
-在 OpenSign 的「设置 → 安装节点与诊断」填写 HTTPS 根地址，每行一个，点击重新测速。默认仅生成本机回环清单并提供 Safari 跳转页。需要托管 IPA 时，先确认访问范围、磁盘配额及限流策略，再将 /etc/opensign.env 中 ALLOW_UPLOAD 改为 yes 并重启 opensign.service。
+自建客户端可在 App/InstallPolicy.swift 修改 InstallNodes.standard 为自己的 HTTPS 根地址后重新构建。默认仅生成本机回环清单并提供 Safari 跳转页。需要托管 IPA 时，先确认访问范围、磁盘配额及限流策略，再将 /etc/opensign.env 中 ALLOW_UPLOAD 改为 yes 并重启 opensign.service。
 
 单包最大 2 GiB，服务仅检查 ZIP 文件头，不验证签名。下载链接持有者可读取 IPA 及内嵌描述文件。链接 30 分钟后失效，定时器每 5 分钟清理一次，上传时也会清理。避免备份上传目录。用 systemctl list-timers opensign-clean.timer 确认清理任务正常运行。
 

@@ -40,7 +40,7 @@ struct Studio: View {
     @AppStorage("offerInstall") private var offerInstall = true
     @State private var installing = false
     @AppStorage("installNodes") private var nodeList = ""
-    @State private var installTarget: URL?
+    @State private var uploadTarget: URL?
     @Environment(\.colorScheme) var scheme
     let titles = ["项目","应用","文件","设置"]
     let icons = ["shippingbox.fill","tray.full.fill","folder.fill","gearshape.fill"]
@@ -126,12 +126,12 @@ struct Studio: View {
         }.disabled(done)
     }
 
-    @MainActor private func install(_ file: URL) async {
+    @MainActor private func install(_ file: URL, mode: QuickInstall.Mode = .direct) async {
         guard !installing else { return }
         installing = true
         defer { installing = false }
         do {
-            try await QuickInstall().request(file, nodes: InstallNodes.parse(nodeList))
+            try await QuickInstall().request(file, nodes: InstallNodes.parse(nodeList), mode: mode)
         } catch {
             Diagnostics.shared.log(error.localizedDescription)
             message = "IPA 已保留在应用页。" + error.localizedDescription
@@ -345,7 +345,8 @@ struct Studio: View {
             ShareLink(item: project.source) { Label("分享原始 IPA", systemImage: "square.and.arrow.up") }
         } else {
             Button("安装到本机", systemImage: "arrow.down.app") { Task { await install(url) } }
-            Button("高级安装", systemImage: "slider.horizontal.3") { installTarget = url }
+            Button("通过浏览器重试", systemImage: "safari") { Task { await install(url, mode: .safari) } }
+            Button("上传安装…", systemImage: "icloud.and.arrow.up") { uploadTarget = url }
             Button("新建项目并重签", systemImage: "signature") {
                 kind = "ipa"
                 Task { await process(url) }
@@ -443,8 +444,8 @@ struct Studio: View {
             }
             Section("签名与安装") {
                 Toggle("签名后直接请求安装", isOn: $offerInstall)
-                Text("直接安装仅向安装节点发送应用名称、标识、版本及回环地址。IPA 留在本机。长按已签名应用可选择高级安装。").font(.footnote)
-                NavigationLink("安装节点与诊断") { NodeSettings() }
+                Text("直接安装仅向安装节点发送应用名称、标识、版本及回环地址。IPA 留在本机。").font(.footnote)
+                NavigationLink("安装记录") { InstallHistory() }
             }
             Section("本机签名身份") {
                 if identities.isEmpty { Text("请在项目详情中导入并保存身份。") }
@@ -467,7 +468,7 @@ struct Studio: View {
                     } catch { message = error.localizedDescription }
                 }
             }
-                    Section("OpenSign · 0.5.1") {
+                    Section("OpenSign · 0.5.2") {
                         Text("本地签名不保证可安装。请确认设备已获授权，且应用所需能力与描述文件一致。")
                         Text("临时文件在退出项目、签名成功或下次冷启动时清理。导出的 IPA 会保留至手动删除。")
                     }
@@ -546,7 +547,7 @@ struct Studio: View {
                     Section("使用指南") {
                         Text("1. 在项目页点 + 导入自己有权使用的 IPA。原包会保留在本机。")
                         Text("2. 在详情中编辑名称和标识，再选择 P12 与描述文件。")
-                        Text("3. 点「签名并安装」，按系统提示确认。若没有弹窗，长按已签名应用进入高级安装，尝试 Safari。")
+                        Text("3. 点「签名并安装」，按系统提示确认。若没有弹窗，长按已签名应用选择「通过浏览器重试」。")
                     }
                     Link("OpenSign 开源仓库",destination: URL(string:"https://github.com/TongCore/OpenSign")!)
                 }.navigationTitle("发现").toolbar { Button("完成") { discover = false } }
@@ -572,9 +573,11 @@ struct Studio: View {
                 }.padding().presentationDetents([.medium])
             }
         }
-        .sheet(item: Binding(get: { installTarget.map { InstallItem(url: $0) } },
-                             set: { installTarget = $0?.url })) { item in
-            InstallView(url: item.url)
+        .alert("上传完整 IPA？", isPresented: Binding(get: { uploadTarget != nil }, set: { if !$0 { uploadTarget = nil } }), presenting: uploadTarget) { file in
+            Button("取消", role: .cancel) {}
+            Button("确认上传") { Task { await install(file, mode: .upload) } }
+        } message: { _ in
+            Text("内嵌描述文件可能含设备信息。上传失败会依次尝试以下服务器，请确认全部可信。\n" + InstallNodes.parse(nodeList).joined(separator: "\n"))
         }
         .confirmationDialog("删除选中的 " + String(pending.count) + " 项？此操作无法撤销。",isPresented: Binding(get: { !pending.isEmpty },set: { if !$0 { pending = [] } }),titleVisibility:.visible,presenting:pending) { targets in
             Button("删除",role:.destructive) {

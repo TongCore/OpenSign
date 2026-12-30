@@ -36,31 +36,14 @@ extension InstallNodes {
     }
 }
 
-struct NodeSettings: View {
-    @AppStorage("installNodes") var raw = ""
+struct InstallHistory: View {
     @ObservedObject var history = Diagnostics.shared
-    @State private var results = ""
-    @State private var running = false
     var body: some View {
-        Form {
-            Section("可信服务 · 每行一个 HTTPS 根地址") {
-                TextEditor(text: $raw).frame(minHeight: 100).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Text("最多 8 个。留空使用 " + InstallNodes.standard + "。自建服务需兼容 OpenSign /plist/ 接口。")
-                if InstallNodes.parse(raw).isEmpty { Text("地址无效，请检查协议、路径及数量。").foregroundStyle(.red) }
-                Button(running ? "检测中…" : "重新测速") {
-                    running = true
-                    Task {
-                        let values = await InstallNodes.probe(InstallNodes.parse(raw))
-                        results = values.map { $0.0 + ($0.1 < 0 ? " 无法获取清单" : "  \($0.1) ms") }.joined(separator: "\n")
-                        running = false
-                    }
-                }.disabled(running || InstallNodes.parse(raw).isEmpty)
-                Text(results)
-            }.disabled(running)
+        List {
             Section("最近 50 条安装记录") {
                 Button("清空记录", role: .destructive) { history.entries = [] }
                 ForEach(history.entries.indices, id: \.self) { i in Text(history.entries[i]).font(.footnote) }
             }
-        }.navigationTitle("安装节点与诊断")
+        }.navigationTitle("安装记录")
     }
 }

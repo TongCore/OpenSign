@@ -3,13 +3,13 @@ import SwiftUI
 import Network
 import ZIPFoundation
 import UIKit
-import SafariServices
+
 
 // 本地安装服务：在本机起一个 HTTP 服务（127.0.0.1:动态端口）托管已签名 IPA，
 // manifest 默认走服务器 plist 端点生成（HTTPS，满足 itms-services 要求），
 // 端点把 fetchurl 指回手机本地的 http://127.0.0.1:动态端口/app.ipa，
 // IPA 本体不出手机。安装触发两种方式都给：直接 openURL itms-services，
-// 以及 SFSafariViewController 打开服务器安装跳转页再跳 itms-services。
+// 以及通过浏览器跳转页重试。
 // 旧版用 WKWebView 跳 itms-services，WebView 不处理该 scheme，真机唤不起。
 // 安装页填了自有 HTTPS 地址时，改走该地址反代本机端口的旧路子。
 
@@ -308,336 +308,12 @@ final class InstallServer: ObservableObject {
     }
 }
 
-struct InstallView: View {
-    let url: URL
-    @ObservedObject private var server = InstallServer.shared
-    @AppStorage("installHTTPSBase") private var httpsBase = ""
-    @AppStorage("installNodes") private var raw = ""
-    @AppStorage("remoteMode") private var remote = false
-    @State private var uploadedNode = ""
-    @State private var ranking: [String] = []
-    @State private var probeStatus = ""
-    @State private var checking = false
-    @State private var preparing = false
-    @State private var meta: IPAMeta?
-    @State private var errorText = ""
-    @State private var safariPage: InstallLinkItem?
-    @State private var uploadedManifest = ""
-    @State private var installError = ""
-    @State private var confirmUpload = false
-    @State private var uploading = false
-    @State private var uploadProgress = 0.0
-    @State private var uploadError = ""
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("应用") {
-                    LabeledContent("文件", value: url.lastPathComponent)
-                    if let meta {
-                        LabeledContent("名称", value: meta.title)
-                        LabeledContent("Bundle ID", value: meta.identifier)
-                        LabeledContent("构建版本", value: meta.version)
-                        if let warning = meta.warning {
-                            Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                        } else {
-                            Text("请确认当前设备已获授权。系统会在安装时校验证书和权限。").font(.footnote)
-                        }
-                    }
-                    if !errorText.isEmpty {
-                        Label(errorText, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                    }
-                }
-                Section {
-                    Picker("安装方式", selection: $remote) {
-                        Text("本机提供 IPA").tag(false)
-                        Text("服务器托管").tag(true)
-                    }.pickerStyle(.segmented).disabled(uploading)
-                    if preparing { ProgressView("正在检查安装清单…") }
-                    Text(probeStatus).font(.footnote)
-                    Button("重新测速") { Task { await measure() } }.disabled(checking || uploading)
-                    if !ranking.isEmpty {
-                        Picker("优先节点", selection: $server.node) {
-                            ForEach(ranking, id: \.self) { Text($0).tag($0) }
-                        }.disabled(uploading)
-                    }
-                    if !installError.isEmpty { Text(installError).foregroundStyle(.orange) }
-                }
-                if !remote {
-                Section {
-                    LabeledContent("服务状态", value: server.status)
-                    if server.running {
-                        Text(server.manifestURL).font(.footnote).textSelection(.enabled)
-                    }
-                    TextField("HTTPS 地址（可选）", text: $httpsBase)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .keyboardType(.URL)
-                } header: {
-                    Text("本地安装服务")
-                } footer: {
-                    Text("默认安装向所选节点发送应用名称、标识和版本，故障时自动尝试其他已配置节点。IPA 仅在本机提供。自定义 HTTPS 反代会开启局域网访问，修改后请重启服务。请保持前台，等待系统确认。")
-                }
-                Section {
-                    Button {
-                        prepareLocal(safari: false)
-                    } label: {
-                        Label("安装到本机（直接）", systemImage: "arrow.down.app.fill")
-                    }.disabled(!server.running || meta == nil || checking || (ranking.isEmpty && !httpsBase.hasPrefix("https://")))
-                    Button {
-                        prepareLocal(safari: true)
-                    } label: {
-                        Label("安装到本机（Safari）", systemImage: "safari.fill")
-                    }.disabled(!server.running || meta == nil || checking || ranking.isEmpty)
-
-                    if server.running {
-                        Button("停止服务", role: .destructive) { server.stop() }
-                    } else {
-                        Button("启动服务") { startServer() }.disabled(meta == nil)
-                    }
-                }
-                } else {
-                Section {
-                    Button {
-                        confirmUpload = true
-                    } label: {
-                        Label(uploading ? "上传中…" : "上传安装", systemImage: "icloud.and.arrow.up.fill")
-                    }.disabled(meta == nil || uploading || checking || ranking.isEmpty)
-                    .alert("上传整个 IPA 到外部服务器？", isPresented: $confirmUpload) {
-                        Button("取消", role: .cancel) {}
-                        Button("确认上传") { uploadAndInstall() }
-                    } message: {
-                        Text("完整 IPA 和内嵌描述文件可能含设备信息。失败时会依次尝试以下节点，请确认全部可信。\n" + ordered.joined(separator: "\n"))
-                    }
-                    if uploading {
-                        ProgressView(value: uploadProgress)
-                    }
-                    if !uploadedManifest.isEmpty {
-                        Button {
-                            if let link = InstallServer.itmsLink(manifest: uploadedManifest) {
-                                openDirect(link)
-                            }
-                        } label: {
-                            Label("上传包安装（直接）", systemImage: "arrow.down.app.fill")
-                        }
-                        Button {
-                            if let page = InstallServer.jumpPage(manifest: uploadedManifest, node: uploadedNode) {
-                                safariPage = InstallLinkItem(url: page)
-                            }
-                        } label: {
-                            Label("上传包安装（Safari）", systemImage: "safari.fill")
-                        }
-                    }
-                    if !uploadError.isEmpty {
-                        Label(uploadError, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                    }
-                } footer: {
-                    Text("可选的远程托管方式。无法核实服务器上的文件保留期限。")
-                }
-                }
-            }
-            .disabled(preparing)
-            .task { await measure() }
-            .onChange(of: remote) { _, value in
-                if value { server.stop() } else { startServer() }
-            }
-            .onChange(of: server.status) { _, value in
-                Diagnostics.shared.log(value.hasPrefix("服务运行中") ? "本机服务已启动" : value)
-            }
-            .navigationTitle("安装")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { endBackgroundTask(); server.stop(); dismiss() }.disabled(uploading || preparing)
-                }
-            }
-            .interactiveDismissDisabled()
-            .onAppear {
-                guard meta == nil else { return }
-                do {
-                    let parsed = try readIPAMeta(url)
-                    meta = parsed
-                    server.httpsBase = httpsBase
-                    if let warning = parsed.warning { Diagnostics.shared.log(warning) }
-                    if !remote { server.start(ipa: url, meta: parsed) }
-                } catch {
-                    errorText = error.localizedDescription
-                    Diagnostics.shared.log("读取 IPA 失败，请检查文件是否完整")
-                }
-            }
-            .onChange(of: httpsBase) { _, value in
-                server.stop()
-                server.status = "已修改，请重新启动服务"
-                server.httpsBase = value
-            }
-            .sheet(item: $safariPage) { item in
-                SafariView(url: item.url)
-                    .ignoresSafeArea()
-            }
-        }
-    }
-
-    private func prepareLocal(safari: Bool) {
-        installError = ""
-        preparing = true
-        Task { @MainActor in
-            defer { preparing = false }
-            if !httpsBase.trimmingCharacters(in: .whitespaces).hasPrefix("https://") {
-                let ready = await server.selectManifest(from: ordered)
-                guard ready else {
-                    installError = "无法取得有效清单，请重新测速或更换节点"
-                    return
-                }
-            }
-            guard server.running else { installError = "本地服务已停止"; return }
-            if safari, let page = server.safariInstallPage {
-                keepAlive()
-                Diagnostics.shared.log("打开 Safari 安装页，等待系统确认")
-                safariPage = InstallLinkItem(url: page)
-            } else if let link = server.installLink { openDirect(link) }
-        }
-    }
-
-    private var ordered: [String] {
-        guard ranking.contains(server.node) else { return ranking }
-        return [server.node] + ranking.filter { $0 != server.node }
-    }
-
-    @MainActor private func measure() async {
-        checking = true
-        defer { checking = false }
-        probeStatus = "测速中…"
-        let results = await InstallNodes.probe(InstallNodes.parse(raw))
-        guard !Task.isCancelled else { return }
-        ranking = results.filter { $0.1 >= 0 }.map { $0.0 }
-        if let first = ranking.first { server.node = first }
-        probeStatus = results.map { $0.0 + ($0.1 < 0 ? " 不可用" : " \($0.1) ms") }.joined(separator: "\n")
-        if ranking.isEmpty {
-            probeStatus += "\n请检查网络和设置中的 HTTPS 节点。"
-            Diagnostics.shared.log("节点清单检测失败，请检查网络、TLS 和 /plist/ 接口")
-        }
-    }
-
-    private func uploadAndInstall() {
-        guard let meta else { return }
-        uploading = true
-        uploadedManifest = ""
-        uploadError = ""
-        let nodes = ordered
-        Task { @MainActor in
-            defer { uploading = false }
-            for node in nodes {
-                uploadProgress = 0
-                var parts = URLComponents(string: node + "/plist/upload")
-                parts?.queryItems = [URLQueryItem(name: "bundleid", value: meta.identifier),
-                                     URLQueryItem(name: "name", value: meta.title),
-                                     URLQueryItem(name: "version", value: meta.version)]
-                guard let endpoint = parts?.url else { continue }
-                var request = URLRequest(url: endpoint)
-                request.httpMethod = "POST"
-                request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-                let delegate = UploadDelegate { progress in
-                    DispatchQueue.main.async { uploadProgress = progress }
-                }
-                let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
-                defer { session.finishTasksAndInvalidate() }
-                do {
-                    let (data, response) = try await session.upload(for: request, fromFile: url)
-                    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                    guard (200..<300).contains(code),
-                          let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          let manifest = obj["manifest"] as? String,
-                          manifest.hasPrefix(node + "/"), InstallPolicy.link(manifest) != nil else {
-                        Diagnostics.shared.log(node + " 上传 HTTP \(code)，请检查大小限制和返回清单地址")
-                        continue
-                    }
-                    uploadedNode = node
-                    server.node = node
-                    uploadedManifest = manifest
-                    Diagnostics.shared.log(node + " 上传完成，等待系统确认")
-                    if let page = InstallServer.jumpPage(manifest: manifest, node: node) {
-                        safariPage = InstallLinkItem(url: page)
-                    }
-                    return
-                } catch {
-                    Diagnostics.shared.log(node + " 上传异常，错误码 \((error as NSError).code)")
-                }
-            }
-            uploadError = "所有上传节点均失败，请查看设置中的安装诊断。"
-        }
-    }
-
-    @State private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
-
-    private func endBackgroundTask() {
-        guard backgroundTask != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(backgroundTask)
-        backgroundTask = .invalid
-    }
-
-    private func keepAlive() {
-        // 给系统留一点后台时间拉 manifest 和 IPA
-        guard backgroundTask == .invalid else { return }
-        backgroundTask = UIApplication.shared.beginBackgroundTask { endBackgroundTask() }
-    }
-
-    private func openDirect(_ link: URL) {
-        keepAlive()
-        installError = ""
-        Diagnostics.shared.log("请求 iOS 打开安装链接，最终结果请查看桌面")
-        UIApplication.shared.open(link, options: [:]) { ok in
-            if !ok {
-                DispatchQueue.main.async {
-                    Diagnostics.shared.log("系统拒绝打开链接，请尝试 Safari")
-                    installError = "直接安装被系统拦了，试试 Safari 安装"
-                }
-            }
-        }
-    }
-
-    private func startServer() {
-        guard let meta else { return }
-        server.httpsBase = httpsBase
-        server.start(ipa: url, meta: meta)
-    }
-}
-
-struct InstallItem: Identifiable {
-    let url: URL
-    var id: String { url.path }
-}
-
-struct InstallLinkItem: Identifiable {
-    let url: URL
-    var id: String { url.absoluteString }
-}
-
-// SFSafariViewController 打开服务器安装跳转页，页面再跳 itms-services。
-// WKWebView 不处理 itms-services scheme，真机停在唤起页装不了，不要再用。
-struct SafariView: UIViewControllerRepresentable {
-    let url: URL
-    func makeUIViewController(context: Context) -> SFSafariViewController {
-        SFSafariViewController(url: url)
-    }
-    func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
-}
-
 final class UploadDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
     }
-    let onProgress: (Double) -> Void
-    init(onProgress: @escaping (Double) -> Void) { self.onProgress = onProgress }
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    didSendBodyData bytesSent: Int64, totalBytesSent: Int64,
-                    totalBytesExpectedToSend: Int64) {
-        guard totalBytesExpectedToSend > 0 else { return }
-        onProgress(Double(totalBytesSent) / Double(totalBytesExpectedToSend))
-    }
 }
-
-
 extension InstallServer {
     @MainActor func selectManifest(from nodes: [String]) async -> Bool {
         for node in nodes {
@@ -672,12 +348,53 @@ final class QuickInstall {
         }
     }
 
-    func request(_ file: URL, nodes: [String]) async throws {
+    private func upload(_ file: URL, meta: IPAMeta, nodes: [String]) async throws -> URL {
+        for node in nodes {
+            var parts = URLComponents(string: node + "/plist/upload")
+            parts?.queryItems = [URLQueryItem(name: "bundleid", value: meta.identifier),
+                                 URLQueryItem(name: "name", value: meta.title),
+                                 URLQueryItem(name: "version", value: meta.version)]
+            guard let endpoint = parts?.url else { continue }
+            var request = URLRequest(url: endpoint)
+            request.httpMethod = "POST"
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            let delegate = UploadDelegate()
+            let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
+            do {
+                let (data, response) = try await session.upload(for: request, fromFile: file)
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200..<300).contains(code),
+                      let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let manifest = obj["manifest"] as? String,
+                      manifest.hasPrefix(node + "/"), InstallPolicy.link(manifest) != nil else {
+                    Diagnostics.shared.log(node + " 上传 HTTP \(code)，请检查大小限制和返回清单地址")
+                    continue
+                }
+                if let link = InstallPolicy.link(manifest) { return link }
+            } catch {
+                Diagnostics.shared.log(node + " 上传失败，错误码 \((error as NSError).code)")
+            }
+        }
+        throw Failure("上传失败，请检查网络或使用本机安装。")
+    }
+
+    enum Mode { case direct, safari, upload }
+
+    func request(_ file: URL, nodes: [String], mode: Mode) async throws {
         var handedOff = false
         defer { if !handedOff { finish() } }
-        guard !nodes.isEmpty else { throw Failure("请在设置中检查安装节点地址。") }
+        guard !nodes.isEmpty else { throw Failure("安装节点地址无效。") }
         let meta = try readIPAMeta(file)
         if let warning = meta.warning { Diagnostics.shared.log(warning) }
+        if mode == .upload {
+            let link = try await upload(file, meta: meta, nodes: nodes)
+            guard await UIApplication.shared.open(link, options: [:]) else {
+                throw Failure("上传完成，但系统未打开安装链接。")
+            }
+            Diagnostics.shared.log("已请求安装托管包，请在桌面查看结果")
+            return
+        }
         server.start(ipa: file, meta: meta)
         for _ in 0..<100 {
             if server.running || server.status.hasPrefix("服务启动失败") { break }
@@ -690,14 +407,14 @@ final class QuickInstall {
             ranked = measured.filter { $0.1 >= 0 }.map { $0.0 }
         }
         guard await server.selectManifest(from: ranked), server.running,
-              let link = server.installLink else {
+              let link = (mode == .safari ? server.safariInstallPage : server.installLink) else {
             throw Failure("无法获取安装清单，请检查网络或安装节点。")
         }
         background = UIApplication.shared.beginBackgroundTask { [weak self] in
             self?.finish()
         }
         guard await UIApplication.shared.open(link, options: [:]) else {
-            throw Failure("系统未打开安装链接，可长按应用选择高级安装并尝试 Safari。")
+            throw Failure("系统未打开安装链接，请检查设备限制或长按应用重试。")
         }
         handedOff = true
         Diagnostics.shared.log("已向系统请求安装，请在桌面查看结果")
