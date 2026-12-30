@@ -57,7 +57,7 @@ struct PluginLibrary: View {
     private func row(_ file: URL) -> some View {
         let exists = attached.contains(file.lastPathComponent.lowercased())
         return HStack(spacing: 12) {
-            Image(systemName: "puzzlepiece.fill").foregroundStyle(.tint).roundKey()
+            Image(systemName: "puzzlepiece.fill").roundKey().foregroundStyle(.tint)
             VStack(alignment: .leading, spacing: 4) {
                 Text(file.lastPathComponent).lineLimit(2).truncationMode(.middle)
                 Text(file.sizeLabel + (exists ? " · 项目已有同名文件" : "")).font(.caption).foregroundStyle(.secondary)
