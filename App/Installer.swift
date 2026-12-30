@@ -25,7 +25,10 @@ func readIPAMeta(_ url: URL) throws -> IPAMeta {
     func contents(_ entry: Entry) throws -> Data {
         guard entry.uncompressedSize <= 16 * 1024 * 1024 else { throw Failure("安装信息过大") }
         var bytes = Data()
-        let crc = try archive.extract(entry) { bytes.append($0) }
+        let crc = try archive.extract(entry) { chunk in
+            guard bytes.count + chunk.count <= 16 * 1024 * 1024 else { throw Failure("安装信息过大") }
+            bytes.append(chunk)
+        }
         guard crc == entry.checksum else { throw Failure("安装信息校验失败") }
         return bytes
     }
@@ -146,11 +149,10 @@ final class InstallServer: ObservableObject {
         do {
             let params = NWParameters.tcp
             params.allowLocalEndpointReuse = true
-            if !httpsBase.trimmingCharacters(in: .whitespaces).hasPrefix("https://") {
-                params.requiredInterfaceType = .loopback
-            }
-            let local = params.requiredInterfaceType == .loopback
-            let listener = try NWListener(using: params, on: local ? .any : 8765)
+            // Always loopback-only: the signed IPA must never be reachable
+            // from the local network, whatever install base is configured.
+            params.requiredInterfaceType = .loopback
+            let listener = try NWListener(using: params, on: .any)
             self.listener = listener
             listener.newConnectionHandler = { [weak self] connection in
                 self?.handle(connection)
@@ -228,23 +230,28 @@ final class InstallServer: ObservableObject {
 
     private func respond(_ connection: NWConnection, header: String) {
         let lines = header.split(separator: "\r\n")
-        let path = lines.first?.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
-        var host = lanAddress + ":" + String(port)
-        let head = header.hasPrefix("HEAD ")
+        let requestLine = lines.first?.split(separator: " ") ?? []
+        let method = requestLine.first.map(String.init) ?? ""
+        let rawPath = requestLine.dropFirst().first.map(String.init) ?? "/"
+        let path = rawPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/"
+        // Never reflect the Host header into the manifest: it is caller input.
+        let host = "127.0.0.1:" + String(port)
+        let head = method == "HEAD"
+        guard method == "GET" || head else {
+            send(connection, status: "405 Method Not Allowed", type: "text/plain", body: Data())
+            return
+        }
         var byteRange: String?
         for line in lines.dropFirst() {
             let lower = line.lowercased()
-            if lower.hasPrefix("host:") {
-                host = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            }
             if lower.hasPrefix("range:") {
                 byteRange = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
             }
         }
-        if path.hasPrefix("/manifest.plist") {
+        if path == "/manifest.plist" {
             let body = manifestData(host: host)
-            send(connection, status: "200 OK", type: "text/xml; charset=utf-8", body: body)
-        } else if path.hasPrefix("/app.ipa"), let ipaURL {
+            send(connection, status: "200 OK", type: "text/xml; charset=utf-8", body: body, head: head)
+        } else if path == "/app.ipa", let ipaURL {
             sendFile(connection, url: ipaURL, requested: byteRange, head: head)
         } else if path == "/" {
             let body = Data("<html><body><a href=\"/manifest.plist\">manifest.plist</a></body></html>".utf8)
@@ -254,10 +261,10 @@ final class InstallServer: ObservableObject {
         }
     }
 
-    private func send(_ connection: NWConnection, status: String, type: String, body: Data) {
+    private func send(_ connection: NWConnection, status: String, type: String, body: Data, head: Bool = false) {
         let header = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         var payload = Data(header.utf8)
-        payload.append(body)
+        if !head { payload.append(body) }
         connection.send(content: payload, completion: .contentProcessed { _ in connection.cancel() })
     }
 

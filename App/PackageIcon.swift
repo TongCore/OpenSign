@@ -17,7 +17,13 @@ private actor IconReader {
         func read(_ entry: Entry) -> Data? {
             guard entry.uncompressedSize <= 8 * 1024 * 1024, entry.type == .file else { return nil }
             var data = Data()
-            guard let crc = try? archive.extract(entry, consumer: { data.append($0) }), crc == entry.checksum else { return nil }
+            let extract: () throws -> UInt32 = {
+                try archive.extract(entry) { chunk in
+                    guard data.count + chunk.count <= 8 * 1024 * 1024 else { throw Failure("图标过大") }
+                    data.append(chunk)
+                }
+            }
+            guard let crc = try? extract(), crc == entry.checksum else { return nil }
             return data
         }
         var roots: [String: Entry] = [:]

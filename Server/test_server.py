@@ -38,3 +38,15 @@ class Service(unittest.TestCase):
         self.assertEqual(client.get(ipa).status_code, 410)
         server.cleanup()
         self.assertFalse(folder.exists())
+
+    def test_quota(self):
+        os.environ["ALLOW_UPLOAD"] = "yes"
+        old = server.quota
+        server.quota = 3
+        try:
+            response = server.app.test_client().post(
+                "/plist/upload?name=A&bundleid=org.test&version=1",
+                data=b"PK\x03\x04test", content_type="application/octet-stream")
+            self.assertEqual(response.status_code, 507)
+        finally:
+            server.quota = old

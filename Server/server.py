@@ -18,6 +18,7 @@ if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?", origin):
 root = Path(os.environ["IPA_DIR"]).resolve()
 root.mkdir(mode=0o700, parents=True, exist_ok=True)
 ttl = 1800
+quota = int(os.environ.get("IPA_QUOTA_BYTES", 4 * 1024**3))
 
 
 @app.after_request
@@ -76,6 +77,17 @@ def upload():
     if request.mimetype != "application/octet-stream":
         abort(415)
     cleanup()
+    stored = 0
+    for package in root.glob("*/app.ipa"):
+        try:
+            stored += package.stat().st_size
+        except FileNotFoundError:
+            pass
+    # Enforce the cap while streaming (chunked bodies included) and bound
+    # total stored bytes so repeated uploads cannot fill the disk.
+    limit = min(app.config["MAX_CONTENT_LENGTH"], quota - stored)
+    if limit < 4:
+        abort(507)
     token = secrets.token_hex(24)
     base = origin + "/plist/" + token + "/"
     xml = manifest(base + "app.ipa")
@@ -86,7 +98,12 @@ def upload():
             if request.stream.read(4) != b"PK\x03\x04":
                 abort(400)
             file.write(b"PK\x03\x04")
-            shutil.copyfileobj(request.stream, file, 1024 * 1024)
+            total = 4
+            while chunk := request.stream.read(1024 * 1024):
+                total += len(chunk)
+                if total > limit:
+                    abort(413)
+                file.write(chunk)
         (folder / "manifest.plist").write_bytes(xml)
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
@@ -101,6 +118,7 @@ def download(token, name):
     folder = root / token
     try:
         if time.time() - folder.stat().st_mtime > ttl:
+            shutil.rmtree(folder, ignore_errors=True)
             abort(410)
         return send_file(folder / name, conditional=True,
                          mimetype="application/xml" if name.endswith("plist") else "application/octet-stream")

@@ -63,15 +63,35 @@ struct Job {
             let path = entry.path
             guard index < 80000 else { throw Failure("文件数量超限") }
             guard path.hasPrefix("Payload/") else { continue }
-            guard !path.split(separator: "/").contains(".."), !path.contains("\0"),
+            guard !path.split(separator: "/").contains(".."), !path.split(separator: "/").contains("."),
+                  !path.contains("//"), !path.contains("\0"),
                   !path.contains("\\"), entry.type != .symlink, entry.uncompressedSize <= remaining
             else { throw Failure("不支持此路径、符号链接或超过 4 GiB 的应用") }
             remaining -= entry.uncompressedSize
             let dest = folder.appendingPathComponent(path)
+            guard dest.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/")
+            else { throw Failure("不支持此路径") }
             if entry.type == .directory { continue }
             try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard !fm.fileExists(atPath: dest.path), try zip.extract(entry, to: dest) == entry.checksum
-            else { throw Failure("压缩包有重复文件或校验失败") }
+            guard !fm.fileExists(atPath: dest.path) else { throw Failure("压缩包有重复文件") }
+            // Count actual bytes: a crafted archive must not bypass the total
+            // limit by declaring a smaller uncompressed size than it streams.
+            guard fm.createFile(atPath: dest.path, contents: nil) else { throw Failure("无法写入临时文件") }
+            let handle = try FileHandle(forWritingTo: dest)
+            var written: UInt64 = 0
+            do {
+                let crc = try zip.extract(entry) { chunk in
+                    written += UInt64(chunk.count)
+                    guard written <= entry.uncompressedSize else { throw Failure("压缩包条目大小与声明不符") }
+                    try handle.write(contentsOf: chunk)
+                }
+                try handle.close()
+                guard crc == entry.checksum, written == entry.uncompressedSize
+                else { throw Failure("压缩包校验失败") }
+            } catch {
+                try? handle.close()
+                throw error
+            }
             if ["appex","app"].contains(dest.deletingLastPathComponent().pathExtension),
                dest.lastPathComponent == "Info.plist", path.split(separator: "/").count > 3 {
                 throw Failure("暂不支持需要独立描述文件的扩展或嵌套应用")

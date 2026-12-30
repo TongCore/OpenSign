@@ -31,6 +31,6 @@ location /plist/ {
 
 自建客户端可在 App/InstallPolicy.swift 修改 InstallNodes.standard 为自己的 HTTPS 根地址后重新构建。默认仅生成本机回环清单并提供 Safari 跳转页。需要托管 IPA 时，先确认访问范围、磁盘配额及限流策略，再将 /etc/opensign.env 中 ALLOW_UPLOAD 改为 yes 并重启 opensign.service。
 
-单包最大 2 GiB，服务仅检查 ZIP 文件头，不验证签名。下载链接持有者可读取 IPA 及内嵌描述文件。链接 30 分钟后失效，定时器每 5 分钟清理一次，上传时也会清理。避免备份上传目录。用 systemctl list-timers opensign-clean.timer 确认清理任务正常运行。
+单包最大 2 GiB，托管总量默认上限 4 GiB（可用环境变量 IPA_QUOTA_BYTES 调整），超限上传会被拒绝。服务仅检查 ZIP 文件头，不验证签名。下载链接持有者可读取 IPA 及内嵌描述文件。链接 30 分钟后失效，定时器每 5 分钟清理一次，上传时也会清理。避免备份上传目录。用 systemctl list-timers opensign-clean.timer 确认清理任务正常运行。
 
 本地测试运行 python -m unittest。测试使用临时目录和模拟文件，覆盖上传、清单、跳转页、Range 请求和过期回收。

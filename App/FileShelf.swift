@@ -43,7 +43,7 @@ struct FileShelf: View {
                         try? Job.fm.removeItem(at: source)
                     }
                 }
-                guard !["p12","pfx","mobileprovision","key","pem"].contains(source.pathExtension.lowercased()) else {
+                guard !["p12","pfx","mobileprovision","key","pem","sealed"].contains(source.pathExtension.lowercased()) else {
                     throw Failure("签名材料请在项目详情中临时导入")
                 }
                 try Job.fm.copyItem(at: source,to: folder.appendingPathComponent(source.lastPathComponent))
