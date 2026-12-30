@@ -34,3 +34,24 @@ project.identityID = UUID().uuidString
 let restored = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
 precondition(restored.identityID == project.identityID && restored.output == "test")
 print("Node configuration and project migration checks passed")
+
+func testPluginFiles() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let a = PluginStore(project: root.appendingPathComponent("A"))
+    let b = PluginStore(project: root.appendingPathComponent("B"))
+    for store in [a,b] { try fm.createDirectory(at: store.project, withIntermediateDirectories: true) }
+    let file = root.appendingPathComponent("sample.dylib")
+    try Data([1]).write(to: file)
+    try a.add(file)
+    do { try a.add(file); fatalError("duplicate") } catch PluginStore.Problem.duplicate {}
+    do { try a.add(file.appendingPathExtension("txt")); fatalError("suffix") } catch PluginStore.Problem.invalid {}
+    let copies = try PluginStore(project: a.project).files()
+    let other = try b.files()
+    precondition(copies.count == 1 && other.isEmpty)
+    try a.remove(copies[0])
+    let remaining = try a.files()
+    precondition(remaining.isEmpty && fm.fileExists(atPath: file.path))
+}
+try testPluginFiles()
