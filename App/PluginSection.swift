@@ -7,6 +7,7 @@ struct PluginSection: View {
     @State private var files: [URL] = []
     @State private var browsing = false
     @State private var picking = false
+    @State private var feedback = ""
     @State private var removing: URL?
     @State private var notice = ""
 
@@ -19,6 +20,8 @@ struct PluginSection: View {
         busy = true
         defer { busy = false }
         let failures = await store.importCopies(urls)
+        let added = urls.count - failures.count
+        feedback = added > 0 ? "已添加到项目 · " + String(added) + " 个文件" : ""
         refresh()
         if !failures.isEmpty { notice = failures.joined(separator: "\n") }
     }
@@ -35,6 +38,7 @@ struct PluginSection: View {
                     Label("添加插件", systemImage: "plus")
                 }.buttonStyle(.borderless)
             }
+            if !feedback.isEmpty { Label(feedback, systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary) }
             if files.isEmpty {
                 Text("可从“文件”一次选择多个 .dylib 文件。").font(.subheadline).foregroundStyle(.secondary)
             }
@@ -61,16 +65,13 @@ struct PluginSection: View {
                 PluginLibrary(destination: store)
             }
         }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
-            switch result {
-            case .success(let urls): Task { await add(urls) }
-            case .failure(let error): notice = error.localizedDescription
-            }
+        .pluginPicker($picking) { urls in
+            Task { await add(urls) }
         }
         .alert("从项目中移除插件？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { file in
             Button("取消", role: .cancel) {}
             Button("移除", role: .destructive) {
-                do { try store.remove(file); refresh() }
+                do { try store.remove(file); feedback = ""; refresh() }
                 catch { notice = error.localizedDescription }
             }
         } message: { file in Text(file.lastPathComponent + " 的原文件会保留。") }

@@ -11,7 +11,7 @@ struct PluginStore {
         var errorDescription: String? {
             switch self {
             case .invalid: return "请选择非空的 .dylib 文件"
-            case .duplicate: return "项目中已有同名插件，请先移除或重命名文件"
+            case .duplicate: return "目标位置已有同名插件，请先移除或重命名文件"
             case .missing: return "项目已不存在"
             }
         }

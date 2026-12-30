@@ -593,7 +593,7 @@ struct Studio: View {
                 }
                 NavigationLink("安装记录") { InstallHistory() }
             }
-            Section("OpenSign · 0.6.3") {
+            Section("OpenSign · 0.6.4") {
                 Text("本地签名不保证可安装。请确认设备已获授权，且应用所需能力与描述文件一致。")
                 Text("临时文件在退出项目、签名成功或下次冷启动时清理。导出的 IPA 会保留至手动删除。")
             }

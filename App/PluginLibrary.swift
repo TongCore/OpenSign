@@ -9,6 +9,12 @@ extension PluginStore {
     func importCopies(_ urls: [URL]) async -> [String] {
         await Task.detached(priority: .userInitiated) {
             urls.compactMap { url -> String? in
+                defer {
+                    let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+                    if url.resolvingSymlinksInPath().path.hasPrefix(temporary.path + "/") {
+                        try? FileManager.default.removeItem(at: url)
+                    }
+                }
                 let access = url.startAccessingSecurityScopedResource()
                 defer { if access { url.stopAccessingSecurityScopedResource() } }
                 do { try self.add(url); return nil }
@@ -26,6 +32,7 @@ struct PluginLibrary: View {
     @State private var selection = Set<URL>()
     @State private var query = ""
     @State private var picking = false
+    @State private var feedback = ""
     @State private var removing: URL?
     @State private var errorText = ""
     @State private var working = false
@@ -45,11 +52,24 @@ struct PluginLibrary: View {
     }
 
     private func copy(_ urls: [URL], to target: PluginStore, closing: Bool) {
+        let previous = Set(files)
+        feedback = ""
         working = true
         Task { @MainActor in
             let failures = await target.importCopies(urls)
             working = false
             refresh()
+            if !closing {
+                query = ""
+                let added = Set(files).subtracting(previous)
+                if destination != nil {
+                    selection.formUnion(added.filter { !attached.contains($0.lastPathComponent.lowercased()) })
+                }
+                if !added.isEmpty {
+                    feedback = "已导入插件库 · " + String(added.count) + " 个文件"
+                    if destination != nil && !selection.isEmpty { feedback += "。点下方「添加到项目」完成添加。" }
+                }
+            }
             if !failures.isEmpty { errorText = failures.joined(separator: "\n") }
             else if closing { dismiss() }
         }
@@ -88,6 +108,7 @@ struct PluginLibrary: View {
                 }
             }
             Section {
+                if !feedback.isEmpty { Label(feedback, systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary) }
                 Button("导入 .dylib 文件", systemImage: "square.and.arrow.down") { picking = true }
             } footer: {
                 Text("跨项目保存文件。添加到项目会复制一份，删除库中的文件不影响项目副本。不会加载或注入动态库。")
@@ -128,16 +149,13 @@ struct PluginLibrary: View {
         }
         .disabled(working)
         .overlay { if working { ProgressView("正在复制…").padding().background(.regularMaterial, in: Capsule()) } }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
-            switch result {
-            case .success(let urls): copy(urls, to: .library, closing: false)
-            case .failure(let error): errorText = error.localizedDescription
-            }
+        .pluginPicker($picking) { urls in
+            copy(urls, to: .library, closing: false)
         }
         .alert("从插件库删除？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { file in
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) {
-                do { try PluginStore.library.remove(file); refresh() }
+                do { try PluginStore.library.remove(file); feedback = ""; refresh() }
                 catch { errorText = error.localizedDescription }
             }
         } message: { file in Text(file.lastPathComponent + " 的项目副本会保留。") }

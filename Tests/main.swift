@@ -75,3 +75,24 @@ func testSharedCopies() throws {
     do { try library.remove(copy); fatalError("cross-store removal") } catch PluginStore.Problem.invalid {}
 }
 try testSharedCopies()
+
+func testPickerCopies() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let store = PluginStore(project: root)
+    for name in ["示例 (10).dylib", "Example.dylib"] {
+        let picked = root.appendingPathComponent(name)
+        try Data([12,34]).write(to: picked)
+        try store.add(picked)
+        try fm.removeItem(at: picked)
+    }
+    let saved = try store.files()
+    precondition(saved.count == 2)
+    for file in saved {
+        let data = try Data(contentsOf: file)
+        precondition(data == Data([12,34]))
+    }
+}
+try testPickerCopies()
