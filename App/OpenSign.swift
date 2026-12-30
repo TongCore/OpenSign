@@ -7,7 +7,7 @@ struct OpenSign: App {
     var body: some Scene { WindowGroup { Studio() } }
 }
 
-// 四页结构：应用（未签名 / 已签名）· 证书 · 文件 · 设置
+// 四页结构：应用（未签名 / 已签名）· 插件库 · 文件 · 设置
 struct Studio: View {
     @State private var job = Job()
     @State private var password = ""
@@ -28,6 +28,7 @@ struct Studio: View {
     @State private var pending: [URL] = []
     @State private var discover = false
     @AppStorage("ruby") private var ruby = false
+    @AppStorage("migratedCertificateTab") private var migratedCertificateTab = false
     @AppStorage("home") private var home = 0
     @State private var started = false
     @State private var page = 0
@@ -45,8 +46,8 @@ struct Studio: View {
     @State private var uploadTarget: URL?
     @State private var info: URL?
     @Environment(\.colorScheme) var scheme
-    let titles = ["应用", "证书", "文件", "设置"]
-    let icons = ["square.grid.2x2.fill", "key.fill", "folder.fill", "gearshape.fill"]
+    let titles = ["应用", "插件库", "文件", "设置"]
+    let icons = ["square.grid.2x2.fill", "puzzlepiece.fill", "folder.fill", "gearshape.fill"]
     var accent: Color { ruby ? Color(red: 0.72, green: 0.14, blue: 0.32) : Color(red: 0.09, green: 0.48, blue: 0.38) }
     var paper: Color { scheme == .dark ? Color(.systemGroupedBackground) : Color(red: 0.957, green: 0.946, blue: 0.925) }
 
@@ -219,9 +220,9 @@ struct Studio: View {
         Form {
             Section {
                 HStack(spacing: 14) {
-                    Image(systemName: "cube.fill")
-                        .font(.title).frame(width: 58, height: 58).foregroundStyle(accent)
-                        .background(accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 16))
+                    if let active {
+                        PackageIcon(url: active.source, name: job.name, size: 58)
+                    }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(job.name.isEmpty ? "未命名应用" : job.name).font(.headline).lineLimit(2)
                         Text(job.identifier).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -287,7 +288,7 @@ struct Studio: View {
                 }
             } header: { Text("签名身份") } footer: {
                 if offerInstall { Text("安装节点会收到名称、标识、版本和本机回环地址。IPA 留在本机。") }
-                Text("选择立即保存或开启记住身份，会将 P12、密码和描述文件加密保存在本机。打开项目时自动载入，可在证书页删除。")
+                Text("选择立即保存或开启记住身份，会将 P12、密码和描述文件加密保存在本机。打开项目时自动载入，可在「设置 → 证书管理」删除。")
             }
             if !job.detail.isEmpty {
                 Button("仅更换描述文件，保留 P12") {
@@ -393,9 +394,7 @@ struct Studio: View {
                         Image(systemName: selected.contains(url) ? "checkmark.circle.fill" : "circle")
                             .foregroundStyle(selected.contains(url) ? accent : Color.secondary)
                     }
-                    Image(systemName: project == nil ? "checkmark.seal.fill" : "cube.fill")
-                        .font(.title2).frame(width: 46, height: 46).foregroundStyle(accent)
-                        .background(accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 13))
+                    PackageIcon(url: project?.source ?? url, name: title(url), size: 46)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(title(url)).font(.headline).lineLimit(2)
                         if let project {
@@ -508,7 +507,7 @@ struct Studio: View {
         }
     }
 
-    // 证书页：本机保存的签名身份
+    // 「设置 → 证书管理」：本机保存的签名身份
     var certificates: some View {
         List {
             Section {
@@ -530,11 +529,6 @@ struct Studio: View {
                         Image(systemName: "key.slash").font(.largeTitle).foregroundStyle(.secondary)
                         Text("在签名配置里导入 P12 与描述文件，验证后即可加密保存到本机，下次打开项目自动载入。")
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        Button("导入 IPA 开始") {
-                            page = 0
-                            libraryTab = 0
-                            choose("ipa")
-                        }.buttonStyle(.borderedProminent)
                     }.frame(maxWidth: .infinity).padding(.vertical, 16)
                 }
                 ForEach(identities, id: \.self) { id in
@@ -586,14 +580,14 @@ struct Studio: View {
             Section("签名与安装") {
                 Toggle("签名后直接请求安装", isOn: $offerInstall)
                 Text("直接安装仅向安装节点发送应用名称、标识、版本及回环地址。IPA 留在本机。").font(.footnote)
-                Button {
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.85)) { page = 1 }
+                NavigationLink {
+                    certificates.navigationTitle("证书管理").background(paper)
                 } label: {
-                    Label("本机签名身份", systemImage: "key.fill")
+                    Label("证书管理", systemImage: "key.fill")
                 }
                 NavigationLink("安装记录") { InstallHistory() }
             }
-            Section("OpenSign · 0.6.4") {
+            Section("OpenSign · 0.6.5") {
                 Text("本地签名不保证可安装。请确认设备已获授权，且应用所需能力与描述文件一致。")
                 Text("临时文件在退出项目、签名成功或下次冷启动时清理。导出的 IPA 会保留至手动删除。")
             }
@@ -640,7 +634,7 @@ struct Studio: View {
     var mainPage: some View {
         Group {
             switch page {
-            case 1: certificates
+            case 1: PluginLibrary()
             case 2: FileShelf(folder: Job.library.appendingPathComponent("Files", isDirectory: true))
             case 3: settings
             default: library
@@ -662,6 +656,10 @@ struct Studio: View {
         NavigationStack { mainPage }
         .tint(accent)
         .onAppear {
+            if !migratedCertificateTab {
+                if home == 1 { home = 3 }
+                migratedCertificateTab = true
+            }
             if !started { page = (0..<4).contains(home) ? home : 0; started = true }
             refresh()
         }
@@ -675,7 +673,7 @@ struct Studio: View {
                 List {
                     Section("使用指南") {
                         Text("1. 在应用页点 + 导入自己有权使用的 IPA，未签名列表里点「签名」。原包会保留在本机。")
-                        Text("2. 在签名配置中编辑名称和标识，再选择 P12 与描述文件。保存的身份在证书页管理。")
+                        Text("2. 在签名配置中编辑名称和标识，再选择 P12 与描述文件。保存的身份在「设置 → 证书管理」管理。")
                         Text("3. 点「签名并安装」，按系统提示确认。若没有弹窗，在已签名列表长按应用选择「通过浏览器重试」。")
                     }
                     Link("OpenSign 开源仓库", destination: URL(string: "https://github.com/TongCore/OpenSign")!)
@@ -685,7 +683,7 @@ struct Studio: View {
         .sheet(isPresented: Binding(get: { info != nil }, set: { if !$0 { info = nil } })) {
             if let url = info {
                 VStack(spacing: 20) {
-                    Image(systemName: "checkmark.seal.fill").font(.largeTitle).foregroundStyle(accent)
+                    PackageIcon(url: url, name: title(url), size: 64)
                     Text(url.lastPathComponent).font(.headline)
                     Text(url.sizeLabel)
                     Text("本地签名输出 · 未验证安装状态").font(.footnote)

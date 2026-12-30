@@ -96,3 +96,9 @@ func testPickerCopies() throws {
     }
 }
 try testPickerCopies()
+
+let iconInfo: [String: Any] = ["CFBundleIcons": ["CFBundlePrimaryIcon": ["CFBundleIconFiles": ["Logo60"]]]]
+let iconFiles = ["icon.png", "Logo60@2x.png", "Logo60@3x.png", "Nested/Logo60.png", "Wallpaper.png"]
+precondition(IconPolicy.candidates(info: iconInfo, files: iconFiles) == ["Logo60@3x.png", "Logo60@2x.png", "icon.png"])
+precondition(IconPolicy.candidates(info: [:], files: ["Assets.car"]).isEmpty)
+precondition(IconPolicy.candidates(info: ["CFBundleIconFile": "Old.png"], files: ["Old.png"]) == ["Old.png"])

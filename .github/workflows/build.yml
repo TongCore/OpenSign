@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: python3 -m venv /tmp/ota-test && /tmp/ota-test/bin/pip install -r Server/requirements.txt && cd Server && /tmp/ota-test/bin/python -m unittest
-      - run: swiftc App/InstallPolicy.swift App/ProjectRecord.swift App/PluginStore.swift Tests/main.swift -o /tmp/check-policy && /tmp/check-policy
+      - run: swiftc App/InstallPolicy.swift App/ProjectRecord.swift App/PluginStore.swift App/IconPolicy.swift Tests/main.swift -o /tmp/check-policy && /tmp/check-policy
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang-18 lld-18
@@ -43,6 +43,7 @@ jobs:
           zip -ry OpenSign-unsigned.ipa Payload
           unzip -tq OpenSign-unsigned.ipa
           test -s Payload/OpenSign.app/Assets.car
+          plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw -o - Payload/OpenSign.app/Info.plist | grep -q AppIcon
           test -x Payload/OpenSign.app/OpenSign
           test -x Payload/OpenSign.app/Frameworks/ChecksumKit.framework/ChecksumKit
           plutil -lint Payload/OpenSign.app/Info.plist
