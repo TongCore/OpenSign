@@ -9,7 +9,9 @@ private actor IconReader {
     func load(_ url: URL) -> UIImage? {
         guard !Task.isCancelled else { return nil }
         let stamp = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-        let key = (url.path + "#" + String(stamp?.contentModificationDate?.timeIntervalSince1970 ?? 0) + "#" + String(stamp?.fileSize ?? 0)) as NSString
+        let modified: Double = stamp?.contentModificationDate?.timeIntervalSince1970 ?? 0
+        let bytes: Int = stamp?.fileSize ?? 0
+        let key = [url.path, String(modified), String(bytes)].joined(separator: "#") as NSString
         if let image = cache.object(forKey: key) { return image }
         guard let archive = try? Archive(url: url, accessMode: .read) else { return nil }
         func read(_ entry: Entry) -> Data? {
